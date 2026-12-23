@@ -1,3 +1,4 @@
+import glob
 import hashlib
 import json
 import os
@@ -16,6 +17,8 @@ from pydantic import BaseModel
 from constants import (
     AST_LANGUAGES,
     DATA_EXTENSIONS,
+    EMBED_MODEL,
+    EMBED_MODEL_REVISION,
     EXCLUDE_DIRS,
     EXCLUDE_EXTENSIONS,
     INCLUDE_EXTENSIONS,
@@ -27,11 +30,16 @@ from constants import (
 from db import (
     collection_exists,
     drop_collection,
+    drop_index,
+    drop_replaced_index,
+    get_client,
     get_collection,
     get_or_create_collection,
+    recover_swaps,
     swap_in,
 )
 from deps_builder import build_dependency_graph
+from files import save_sources
 from progress import (
     begin_run,
     clear_progress,
@@ -40,17 +48,18 @@ from progress import (
     is_cancelled,
     set_progress,
 )
-from projects import delete_derived_files, upsert_project
+from projects import delete_derived_files, purge_generated, upsert_project
 
 
 def _force_remove_readonly(func, path, _exc_info):
-    """rmtree onerror handler — clears the read-only bit and retries.
+    """rmtree onerror handler — restores owner access and retries.
 
     Required on Windows where git marks files inside .git/objects/pack/ as
     read-only, causing PermissionError on shutil.rmtree. Harmless on POSIX.
     """
     try:
-        os.chmod(path, stat.S_IWRITE)
+        if not os.path.islink(path):  # chmod would change the link's target
+            os.chmod(path, stat.S_IRWXU)
         func(path)
     except Exception:
         pass
@@ -58,6 +67,10 @@ def _force_remove_readonly(func, path, _exc_info):
 
 def _rmtree(path: str) -> None:
     shutil.rmtree(path, onerror=_force_remove_readonly)
+    if os.path.isdir(path):
+        # The first pass may only have made a folder readable again.
+        shutil.rmtree(path, onerror=_force_remove_readonly)
+
 
 router = APIRouter()
 
@@ -403,8 +416,8 @@ def _get_embed_model():
     import torch
 
     try:
-        _tokenizer = AutoTokenizer.from_pretrained("Salesforce/codet5p-110m-embedding", trust_remote_code=True)
-        _model = AutoModel.from_pretrained("Salesforce/codet5p-110m-embedding", trust_remote_code=True)
+        _tokenizer = AutoTokenizer.from_pretrained(EMBED_MODEL, revision=EMBED_MODEL_REVISION, trust_remote_code=True)
+        _model = AutoModel.from_pretrained(EMBED_MODEL, revision=EMBED_MODEL_REVISION, trust_remote_code=True)
         _model.eval()
 
         class _CodeT5Adapter:
@@ -443,6 +456,27 @@ def _write_new_json(repo_id: str, kind: str, data) -> tuple[str, str]:
     return tmp, final
 
 
+def recover_runs() -> None:
+    """Startup only: finish or undo index runs that a crash interrupted.
+
+    A run writes its deps/ files as *.new.* while its staging collection exists,
+    and the swap renames that collection away. So leftover files belong to the
+    live index if the staging collection is gone, and to an unfinished run if not.
+    """
+    recover_swaps()
+    for tmp in glob.glob("deps/*.new.*"):
+        repo_id = os.path.basename(tmp).split("_")[0]
+        if collection_exists(repo_id) and not collection_exists(_staging_name(repo_id)):
+            purge_generated(repo_id)
+            os.replace(tmp, tmp.replace(".new.", "."))
+        else:
+            os.remove(tmp)
+    for c in get_client().list_collections():
+        name = c if isinstance(c, str) else c.name
+        if name.endswith("_staging"):
+            drop_collection(name)
+
+
 def embed_and_store(
     chunks: list[dict],
     repo_id: str,
@@ -471,7 +505,7 @@ def embed_and_store(
     chunks = deduped
 
     embed_model, provider = _get_embed_model()
-    collection = get_or_create_collection(collection_name or repo_id)
+    collection = get_or_create_collection(collection_name or repo_id, embed_model=provider)
     total_stored = 0
     file_chunk_totals: dict[str, int] = {}
     for c in chunks:
@@ -619,12 +653,21 @@ def _run_pipeline(repo_id: str, repo_url: str) -> None:
         )
         # The new index is complete: swap it in for the old one. Everything that
         # can fail for lack of disk space is written before the swap.
+        if not collection_exists(staging) and chunk_count == 0:
+            get_or_create_collection(staging)  # an empty repo has not created it yet
+        if get_collection(staging).count() != chunk_count:
+            raise RuntimeError("The new index is incomplete, so the old one was kept.")
         new_files.append(_write_new_json(repo_id, "deps", deps))
         new_files.append(_write_new_json(repo_id, "files", [f["rel_path"] for f in files]))
-        get_or_create_collection(staging)  # an empty repo has not created it yet
+        sources = (f"deps/{repo_id}_source.new.db", f"deps/{repo_id}_source.db")
+        new_files.append(sources)
+        save_sources(sources[0], files)
+        _raise_if_cancelled()
         swap_in(staging, repo_id)
+        purge_generated(repo_id)  # diagrams and docs that describe the old index
         for tmp, final in new_files:
             os.replace(tmp, final)
+        drop_replaced_index(repo_id)
 
         _raise_if_cancelled()
 
@@ -659,27 +702,25 @@ def _run_pipeline(repo_id: str, repo_url: str) -> None:
         # atomically over the cheap version, so a user reading mid-pass
         # always sees a consistent file.
         schedule_rag_background(repo_id)
-    except HTTPException as e:
-        if str(e.detail) == "Indexing cancelled":
+    except Exception as e:
+        # Deleting the project removes files this run is using, so a cancelled run
+        # can stop on any kind of error.
+        if is_cancelled(repo_id):
             # Only deleting the project cancels a run, so nothing should remain.
-            try:
-                drop_collection(repo_id)
-                delete_derived_files(repo_id)
-            except Exception:
-                pass
+            drop_index(repo_id)
+            delete_derived_files(repo_id)
             set_progress(repo_id, stage="cancelled", percent=0, message="Cancelled", error=None)
             return
-        set_progress(repo_id, stage="error", error=str(e.detail))
-    except Exception as e:
-        set_progress(repo_id, stage="error", error=str(e))
+        set_progress(repo_id, stage="error", error=str(getattr(e, "detail", None) or e))
     finally:
+        # Files before the staging collection: recover_runs relies on that order.
+        for tmp, _ in new_files:
+            if os.path.exists(tmp):
+                os.remove(tmp)
         try:
             drop_collection(staging)
         except Exception:
             pass
-        for tmp, _ in new_files:
-            if os.path.exists(tmp):
-                os.remove(tmp)
         try:
             if clone_path:
                 cleanup_clone(repo_id)

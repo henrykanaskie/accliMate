@@ -14,3 +14,4 @@ app/deps/*.json
 
 app/deps/*_onboarding/
 app/deps/*_subsystems/
+app/deps/*.db

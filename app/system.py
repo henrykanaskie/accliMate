@@ -32,9 +32,8 @@ from pydantic import BaseModel
 
 from constants import RepoId
 from db import collection_exists, get_collection
-from llm import get_llm, iter_deltas
-from progress import is_cancelled
-from projects import delete_derived_files
+from llm import embed_query, get_llm
+from projects import generated_version, replace_overview, write_generated
 
 router = APIRouter()
 
@@ -46,21 +45,18 @@ _DEPS_DIR = Path("deps")
 #
 # Columns:
 #   max_files          tier upper bound (exclusive of next tier)
-#   sample_cap         total chunks fed to the legacy one-shot LLM
+#   sample_cap         total chunks fed to one LLM call
 #   bucket_cap         chunks per directory bucket
 #   deep_bucket_thresh top-level dirs with > N files are sub-bucketed by 2-level path
-#   file_list_cap      files included in the prompt's REPO FILE LIST
-#   target_components  guidance string for the LLM's component count
-#   flow_iterations    max agent tool-call iterations for the Flow generator
-#   flow_node_target   guidance string for the Flow generator's Mermaid node count
 #   chroma_fetch_limit how many chunks to pull from Chroma before bucketing
+#   overview_target    guidance string for the overview's subsystem count
 _SIZE_TIERS: tuple[tuple, ...] = (
-    # tier,    max_files, sample, bucket, deep,  file_list, target,    iter, nodes,    chroma, overview
-    ("tiny",     50,        30,    4,     10**9, 100,       "6-12",     4,   "6-10",    2000,   "3-6"),
-    ("small",    300,       60,    5,     30,    220,       "10-18",    4,   "8-14",    2000,   "4-8"),
-    ("medium",   2000,      110,   6,     50,    400,       "16-26",    5,   "10-18",   4000,   "5-10"),
-    ("large",    8000,      170,   8,     80,    700,       "22-36",    6,   "14-24",   8000,   "6-12"),
-    ("huge",     10**9,     230,   10,    120,   1000,      "28-48",    7,   "18-30",   16000,  "8-14"),
+    # tier,    max_files, sample, bucket, deep,  chroma, overview
+    ("tiny",     50,        30,    4,     10**9, 2000,   "3-6"),
+    ("small",    300,       60,    5,     30,    2000,   "4-8"),
+    ("medium",   2000,      110,   6,     50,    4000,   "5-10"),
+    ("large",    8000,      170,   8,     80,    8000,   "6-12"),
+    ("huge",     10**9,     230,   10,    120,   16000,  "8-14"),
 )
 
 
@@ -72,20 +68,8 @@ class _SizeProfile:
     sample_cap: int
     bucket_cap: int
     deep_bucket_thresh: int
-    file_list_cap: int
-    target_components: str
-    flow_iterations: int
-    flow_node_target: str
     chroma_fetch_limit: int
     overview_target: str
-
-    def size_signal(self) -> str:
-        return (
-            f"REPO SIZE SIGNAL: {self.file_count} indexed files across "
-            f"{self.top_dir_count} top-level packages (size tier: {self.tier}). "
-            f"Target {self.target_components} components — anything fewer would "
-            f"under-represent a repo this size."
-        )
 
 
 def _size_profile_from_files(all_files: list[str]) -> _SizeProfile:
@@ -93,7 +77,7 @@ def _size_profile_from_files(all_files: list[str]) -> _SizeProfile:
     top_dirs: set[str] = set()
     for f in all_files:
         top_dirs.add(f.split("/", 1)[0] if "/" in f else f)
-    for tier, max_files, sc, bc, dt, flc, tc, fi, fn, cl, ov in _SIZE_TIERS:
+    for tier, max_files, sc, bc, dt, cl, ov in _SIZE_TIERS:
         if file_count <= max_files:
             return _SizeProfile(
                 tier=tier,
@@ -102,10 +86,6 @@ def _size_profile_from_files(all_files: list[str]) -> _SizeProfile:
                 sample_cap=sc,
                 bucket_cap=bc,
                 deep_bucket_thresh=dt,
-                file_list_cap=flc,
-                target_components=tc,
-                flow_iterations=fi,
-                flow_node_target=fn,
                 chroma_fetch_limit=cl,
                 overview_target=ov,
             )
@@ -129,14 +109,8 @@ def _size_profile_for_repo(repo_id: str) -> _SizeProfile:
 
 _ZOOM_FILE_CHUNK_CAP = 4  # per-file chunk cap for zoom context
 _ZOOM_FILES_CAP = 6       # how many files from a component we pull chunks from
-_zoom_cache: dict[tuple, dict] = {}  # in-memory cache: (repo_id, component_id, q_hash) -> response
-_trace_cache: dict[tuple, dict] = {}  # in-memory cache: (repo_id, origin_file, question_hash) -> response
-
-# Background job tracker for system_flow generation. Single-process uvicorn,
-# so an in-memory dict + lock is sufficient. Each entry: {status, error}
-# where status ∈ {"running", "done", "error"}.
-_FLOW_JOBS: dict[str, dict] = {}
-_FLOW_JOBS_LOCK = threading.Lock()
+_zoom_cache: dict[tuple, dict] = {}  # in-memory cache: (repo_id, version, component_id, q_hash) -> response
+_trace_cache: dict[tuple, dict] = {}  # in-memory cache: (repo_id, version, origin_file, question_hash) -> response
 
 # Hierarchical generator: one top-level overview + N parallel subsystem detail
 # jobs. The overview lives at the usual cache path; each subsystem detail lives
@@ -212,6 +186,17 @@ def _subsystem_path(repo_id: str, subsystem_id: str) -> Path:
     return _subsystem_dir(repo_id) / f"{name}.json"
 
 
+def _load_subsystem_detail(repo_id: str, subsystem_id: str) -> dict | None:
+    """The saved detail for a subsystem, or None if there is no usable one."""
+    try:
+        with open(_subsystem_path(repo_id, subsystem_id), "r", encoding="utf-8") as f:
+            detail = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return None
+    # Older versions saved failed generations with an "error" key.
+    return detail if isinstance(detail, dict) and not detail.get("error") else None
+
+
 def _set_subsystem_job(repo_id: str, subsystem_id: str, **kwargs) -> None:
     with _SUBSYSTEM_JOBS_LOCK:
         repo_jobs = _SUBSYSTEM_JOBS.setdefault(repo_id, {})
@@ -229,54 +214,6 @@ def _get_subsystem_job(repo_id: str, subsystem_id: str) -> dict | None:
 def _clear_subsystem_jobs(repo_id: str) -> None:
     with _SUBSYSTEM_JOBS_LOCK:
         _SUBSYSTEM_JOBS.pop(repo_id, None)
-
-
-def _set_flow_job(repo_id: str, **kwargs) -> None:
-    with _FLOW_JOBS_LOCK:
-        cur = _FLOW_JOBS.get(repo_id, {})
-        cur.update(kwargs)
-        _FLOW_JOBS[repo_id] = cur
-
-
-def _get_flow_job(repo_id: str) -> dict | None:
-    with _FLOW_JOBS_LOCK:
-        job = _FLOW_JOBS.get(repo_id)
-        return dict(job) if job else None
-
-
-def _flow_job_running(repo_id: str) -> bool:
-    job = _get_flow_job(repo_id)
-    return bool(job and job.get("status") == "running")
-
-
-def _run_flow_generation(repo_id: str, backup_text: str | None = None) -> None:
-    """Background runner for _generate_system_flow_doc.
-
-    Records job status on completion / failure, and restores the previous
-    cache file from `backup_text` if regeneration fails (so a failed POST
-    /regenerate does not leave the user without a usable diagram).
-    """
-    cache_path = _DEPS_DIR / f"{repo_id}_system_flow.json"
-
-    def _restore_backup() -> None:
-        if backup_text is None:
-            return
-        try:
-            _DEPS_DIR.mkdir(exist_ok=True)
-            cache_path.write_text(backup_text, encoding="utf-8")
-        except OSError:
-            pass
-
-    try:
-        _generate_system_flow_doc(repo_id)
-        _set_flow_job(repo_id, status="done", error=None)
-    except HTTPException as e:
-        _restore_backup()
-        detail = e.detail if isinstance(e.detail, (str, dict)) else str(e.detail)
-        _set_flow_job(repo_id, status="error", error=detail)
-    except Exception as e:
-        _restore_backup()
-        _set_flow_job(repo_id, status="error", error=str(e))
 
 
 # Files that disclose the repo's tech stack outright. Always included so
@@ -396,192 +333,6 @@ def _sample_chunks_for_system(
                 return out
 
     return out
-
-
-def _build_system_prompt(
-    files: list[str],
-    chunks: list[dict],
-    profile: _SizeProfile,
-) -> str:
-    chunks_block = ""
-    for chunk in chunks:
-        meta = chunk["metadata"]
-        chunks_block += f"[{meta.get('file_path', '')}:{meta.get('start_line', 1)}]\n"
-        chunks_block += f"```{meta.get('language','')}\n{chunk['text']}\n```\n\n"
-
-    files_block = "\n".join(files[:profile.file_list_cap])
-    size_signal = profile.size_signal()
-
-    return f"""You are a senior software architect producing a SYSTEM ARCHITECTURE
-DIAGRAM of the repository below. The output must read like a textbook
-architecture diagram: it identifies the architectural style/pattern, places
-each component in the correct architectural tier, and uses standard
-system-design vocabulary throughout (client, gateway, ingress, controller,
-service, worker, broker, message queue, cache, store, pub/sub, sync vs async,
-fan-out, retrieval, pipeline, etc.). Every node must name the SPECIFIC
-frameworks, models, libraries, services, and core functionalities that make up
-that component, grounded in the manifests and code samples provided. Vague
-labels like "Backend" or "Database" are unacceptable.
-
-CRITICAL: Everywhere below, phrases like "e.g." / "for example" / sample edge
-wording are ILLUSTRATION ONLY — they describe the SHAPE of good answers, not
-this repository. Name ONLY technologies, routes, and services that appear in
-the REPO FILE LIST or REPRESENTATIVE CODE SAMPLES. Never copy example stack
-names from these instructions into your JSON unless the repo's own files justify
-them.
-
-Then list directed edges between components with concrete protocol-aware
-labels (e.g. "POST /resource → JSON body", "database client query with filter",
-"subprocess shell invocation") rather than
-generic phrases like "HTTP requests" or "data". Each edge declares whether
-the call is synchronous (request/response, blocking) or asynchronous
-(fire-and-forget, queued, streamed, eventual).
-
-Respond with ONLY a single JSON object — no prose, no code fences:
-
-{{
-  "architecture": {{
-    "pattern": "<one canonical pattern name that matches THIS repo's observed code — could be anything from 'Layered Web Service' to 'Plugin-Based CLI' to 'Game Engine with ECS' to 'Static Site Generator' to 'Retrieval-Augmented Generation Pipeline' — pick what genuinely fits, do not default to whichever appeared first in this list>",
-    "style": "<short architectural style, e.g. 'Layered + Service-Oriented', 'Client/Server', 'Microservices', 'Monolith', 'Pipes-and-Filters'>",
-    "summary": "<1-2 sentences: how data and control flow through the system at a high level. Use standard architectural vocabulary.>",
-    "layers": ["<ordered list of architectural tiers actually present in the system, drawn from: 'client', 'presentation', 'api_gateway', 'application', 'domain', 'integration', 'data', 'infrastructure'>"]
-  }},
-  "components": [
-    {{
-      "id": "<short_snake_case_id>",
-      "label": "<specific human label using THIS repo's real stack, e.g. '<framework> HTTP service' or '<database> persistence layer'>",
-      "kind": "ui" | "service" | "database" | "external" | "queue" | "worker" | "cache",
-      "tier": "client" | "presentation" | "api_gateway" | "application" | "domain" | "integration" | "data" | "infrastructure",
-      "description": "<2-3 sentences explaining what THIS component specifically does in THIS codebase. Name concrete endpoints, classes, models, or pipelines. NO filler.>",
-      "tech": ["<specific lib/framework/model/service>", ...],
-      "responsibilities": ["<short verb-led bullet>", "<short verb-led bullet>", ...],
-      "files": ["<relative file path>", ...]
-    }}
-  ],
-  "edges": [
-    {{
-      "id": "<short_edge_id>",
-      "from": "<component id>",
-      "to": "<component id>",
-      "label": "<short interaction label with real call shape from code, e.g. 'POST /path (HTTP/JSON)' or 'DB query with filter'>",
-      "protocol": "<one short tag, e.g. 'HTTP/JSON', 'gRPC', 'SDK', 'subprocess', 'fs', 'websocket', 'REST', 'pub/sub', 'AMQP'>",
-      "sync": "sync" | "async",
-      "data": "<one short phrase describing the payload, e.g. 'JSON request body' or 'binary/stream payload'>"
-    }}
-  ]
-}}
-
-Tier rules (place each component in the most accurate tier):
-- client          — browsers, CLIs, mobile apps, anything outside the deployable.
-- presentation    — server-rendered UI, SPA shells, static page templates.
-- api_gateway     — ingress / routing / reverse-proxy / API edge.
-- application     — controllers, request handlers, FastAPI/Express routers, orchestration.
-- domain          — core business/algorithmic logic (retrieval, ranking, parsing, agents).
-- integration     — clients to external services, SDKs, adapters, message brokers.
-- data            — databases, vector stores, file/object stores, caches.
-- infrastructure  — schedulers, workers, queues, runtime/platform services.
-
-Sync vs async rules:
-- "sync"  — caller blocks for a response (HTTP request/response, function call, SDK call).
-- "async" — caller does not wait (publish to queue, fire-and-forget event, background task,
-            streaming where the connection is held open for an open-ended event stream
-            should still be "sync" if it's a single request awaiting tokens; use "async"
-            when control returns to the caller before completion).
-
-{size_signal}
-
-Decomposition rule — break the system out aggressively, don't lump it together:
-- Use the REPO SIZE SIGNAL above to anchor your component count. The target
-  range ({profile.target_components}) is grounded in this repo's actual file count
-  and top-level package count — landing meaningfully below it means you have
-  collapsed real subsystems into generic boxes. Err strongly on the side
-  of MORE, never fewer — the diagram's job is to REVEAL the system, not
-  abstract it away. If in doubt, SPLIT.
-- A "service container" is the biggest decomposition trap. If a single backend
-  process has multiple ROUTERS, PIPELINES, or sub-modules (e.g. separate HTTP
-  routers, CLI entrypoints, or job runners), each MUST appear as its own
-  application-tier node. Likewise for distinct domain logic blocks (parser,
-  validators, orchestration, background workers) — each gets its own node.
-- Every distinct model, tool, library, runtime, daemon, or external service
-  that plays a real role in the data/control flow MUST be its OWN component
-  — not a chip buried inside another component. Each is independently
-  swappable, monitorable, or upgradable, so each gets a node. Examples that
-  should each be standalone components when present:
-    • each LLM or chat-completion provider named in config or code (two distinct
-      model IDs ⇒ two nodes)
-    • each embedding / encoder model if present
-    • each reranker or re-ranking stage if present
-    • each vector store, primary database, cache, or object store if present
-    • code parsers or AST tooling if present (only when justified by imports)
-    • subprocess, worker, or filesystem automation if it is part of runtime flow
-    • each major router or sub-service of the API server, when distinct
-      (split by route prefix, package, or mount — use the repo's real paths)
-    • ONE browser/app UI node if there is a real interactive client — describe
-      API calls, streaming, and rendering in that node only.
-    • Do NOT add standalone components whose job is STATIC ASSET DELIVERY ONLY
-      (serving CSS/JS/images/fonts/HTML as files, CDN, StaticFiles mounts,
-      compressed public folders, nginx static blocks, WhiteNoise-only layer).
-      No edges for «browser loads stylesheet» or «serves favicon.ico» — those are
-      not part of application data/control flow for this diagram.
-    • Frontend sub-widgets that materially affect HOW data is fetched or shown
-      (syntax highlighters, editors, streaming client handlers) MAY be
-      separate nodes only when they imply distinct runtime/API behavior; not when
-      they are purely presentational wrappers around static files.
-    • each background task system, scheduler, queue, or cache
-    • each notable storage backend (postgres, redis, sqlite, S3, etc.)
-- A "service" container (FastAPI, Express, etc.) is allowed as ONE node, but
-  its responsibilities should describe orchestration only — every heavy
-  ML/IO/storage tool it CALLS must appear as a separate node connected by an
-  edge. The diagram should read like a runtime data-flow graph, not an org
-  chart.
-- Use kind=external for hosted/3rd-party services AND for locally-run ML
-  models that are conceptually pluggable (name the exact model/provider from
-  the repo when known).
-- No edge cap. Every meaningful runtime call between two components should
-  appear as an edge. If a component has no edges, drop it (it isn't real).
-- Connectivity rule: the final graph MUST be weakly connected (all components
-  belong to one connected graph). If a component has no obvious direct call,
-  add a plausible orchestration/context edge anyway (creative but defensible),
-  so users can traverse from any node to any other node.
-
-Other hard rules:
-- All edge from/to MUST reference a component id.
-- id values are unique, lowercase, snake_case.
-- `label` MUST mention the actual technology where it can be inferred. Use
-  the manifest files and import statements to extract concrete names. Examples
-  of GOOD labels (generic shapes — substitute what THIS repo actually uses):
-  "HTTP service (framework + ASGI server from requirements)", "Primary SQL store
-  (driver from imports)", "Hosted LLM (model id string from env/config)",
-  "Browser UI (calls REST per static/app code)". BAD: "Backend", "Database",
-  "LLM", generic "Frontend", "ML pipeline", "Static asset server",
-  "CSS/JS delivery".
-- Prefer label format: "<component name> (<what it does>)". The parenthetical
-  should be a short action phrase (3-8 words), e.g. "Query Reranker (reranks
-  top-12 candidates)" or "Code Splitter (chunks AST/code blocks)".
-- `tech` MUST list 2–6 concrete entries. Pull names from imports, package
-  manifests, and code patterns only — do not paste technologies from these
-  instructions. If a model is referenced by string in the code, include the
-  EXACT string.
-- `responsibilities` MUST list 2–4 short verb-led bullets describing what the
-  component DOES in this codebase, using behaviors visible in the samples.
-- `description` MUST reference at least one concrete artifact (endpoint,
-  function, class, model name) when one is visible in the code samples.
-- Include external services (LLM APIs, embedding APIs, auth providers,
-  third-party SaaS) as kind "external" with the specific provider+model.
-- 1–3 source-of-truth files per component in its `files` array — only paths
-  that appear in the REPO FILE LIST.
-- Edge `label` should describe the SHAPE of the call, not just its existence.
-  Prefer protocol-aware phrasing.
-- Do NOT invent technologies. Only name tech you can justify from the
-  manifests, imports, or code patterns you see.
-
-REPO FILE LIST (first 200):
-{files_block}
-
-REPRESENTATIVE CODE SAMPLES (manifests first, then per-directory code):
-{chunks_block}
-
-JSON:"""
 
 
 _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
@@ -764,9 +515,8 @@ def _edge_is_static_delivery_only(edge: dict) -> bool:
 def _normalize_parsed_doc(parsed: dict, repo_id: str) -> dict:
     """Validate + clean the LLM-emitted {architecture, components, edges} sidecar.
 
-    Same post-processing the legacy one-shot generator did: kind→tier mapping,
-    static-asset filtering, edge sync inference, weakly-connected bridging,
-    layer ordering. Pulled out so the new agentic generator can reuse it.
+    Kind→tier mapping, static-asset filtering, edge sync inference,
+    weakly-connected bridging, layer ordering.
     """
     def _str_list(v) -> list[str]:
         if not isinstance(v, list):
@@ -964,276 +714,6 @@ def _normalize_parsed_doc(parsed: dict, repo_id: str) -> dict:
         "components": cleaned_components,
         "edges": cleaned_edges,
     }
-
-
-# ── Agentic system-diagram generator ─────────────────────────────────────────
-#
-# Replaces the old one-shot prompt over sampled chunks. The model uses the
-# same tool primitives as the /agent endpoint (directory_tree, read_file,
-# grep, list_files, find_references, semantic_search) to investigate the
-# repo, then emits a Mermaid flowchart + a components/edges JSON sidecar.
-
-# NOTE: max iterations is now per-profile (see _SizeProfile.flow_iterations);
-# the constant is gone on purpose — large repos get more iterations than small ones.
-_AGENT_DIAGRAM_OBSERVATION_BUDGET = 1800
-_AGENT_DIAGRAM_BOOTSTRAP_BUDGET = 2400
-
-
-def _stream_until_terminator(llm, prompt: str) -> str:
-    """Stream tokens, stopping early on </tool_calls>, </tool_call>, or </answer>.
-
-    Without early termination the model generates up to max_tokens (8192) before
-    returning, which makes each iteration take 60–120s. With it, tool-call
-    iterations finish in ~5–15s once the closing tag is emitted, and final
-    answers stop right after `</answer>`.
-    """
-    accumulated = ""
-    try:
-        for delta in iter_deltas(llm.stream_complete(prompt)):
-            accumulated += delta
-            if "</answer>" in accumulated:
-                return accumulated
-            if "</tool_calls>" in accumulated:
-                return accumulated
-            if "</tool_call>" in accumulated and "<tool_calls>" not in accumulated:
-                return accumulated
-    except Exception:
-        if accumulated:
-            return accumulated
-        raise
-    return accumulated
-
-_DIAGRAM_SYSTEM_PROMPT = """You are a senior software architect with read-only tools over an indexed
-codebase. Your single job is to produce a Mermaid `graph TD` flowchart of THIS
-INDEXED repository's runtime architecture, grounded in files you actually read.
-
-CRITICAL — WHICH REPO TO DIAGRAM:
-Diagram ONLY the repository whose files appear in tool observations. The host
-chat product or any FastAPI/RAG/code-search app you may know from training data
-is NOT what to diagram, even if the host happens to be one. If the README,
-manifest, or source files describe a game engine, ML library, blog template,
-CLI utility, etc. — diagram THAT. Names, frameworks, endpoints, and components
-must come ONLY from observed file contents, not from your priors.
-
-Available tools:
-{tools}
-
-Single tool — reply with ONLY this:
-<tool_call name="tool_name">{{"arg": "value"}}</tool_call>
-
-Multiple tools at once (preferred when reads are independent — server runs them in parallel):
-<tool_calls>[
-  {{"name": "read_file", "args": {{"path": "..."}}}},
-  {{"name": "read_file", "args": {{"path": "..."}}}}
-]</tool_calls>
-
-Your job is finished only when you write a final <answer>...</answer>.
-
-REQUIRED EXPLORATION before <answer>:
-- The seed observations already include directory_tree + the README + a manifest + an entry point.
-- After reviewing those, issue at least one more <tool_calls> batch to read_file the core modules the entry point imports. Follow the import graph; do not stop after only the entry point.
-- Use grep / find_references to confirm a connection when an edge isn't obvious from one file.
-- 2 to 4 iterations of tool calls is normal. Don't burn iterations re-reading files you already saw.
-
-Final <answer> MUST contain EXACTLY two fenced blocks and nothing else outside the answer tags.
-
-Block 1 — Mermaid flowchart. The shape below is a SYNTAX TEMPLATE only; the
-node names, tech labels, and edge labels are placeholders — your real node ids
-and labels MUST come from THIS repo's observed code:
-```mermaid
-graph TD
-    %% nodes (replace ids/labels/tech with what you actually read)
-    NODE_A["<Component A name><br/><i>&lt;tech from manifest&gt;</i>"]
-    NODE_B["<Component B name><br/><i>&lt;tech from imports&gt;</i>"]
-    %% edges (replace labels with the real call shape you observed)
-    NODE_A -->|"<call shape>"| NODE_B
-```
-
-Block 2 — sidecar metadata. The keys are fixed; the VALUES below are
-placeholders — replace with what THIS repo actually is. Pick the architectural
-pattern that best matches the observed code (e.g. monolith, layered service,
-event-driven, pub/sub, ETL pipeline, CLI tool, library, game loop, plugin
-host, static site, MapReduce, microservice mesh — whatever fits). Do NOT
-default to "Retrieval-Augmented Generation" or any other pattern unless the
-observed files actually implement that pattern:
-```json
-{{
-  "architecture": {{
-    "pattern": "<the pattern this repo actually uses>",
-    "style":   "<short architectural style>",
-    "summary": "<1-2 sentences on data/control flow>",
-    "layers":  ["<tier1>", "<tier2>", "<tier3>"]
-  }},
-  "components": [
-    {{
-      "id": "<short_snake_case>",
-      "label": "<human label — same id is referenced by Mermaid nodes>",
-      "kind": "ui|service|database|external|queue|worker|cache",
-      "tier": "client|presentation|api_gateway|application|domain|integration|data|infrastructure",
-      "description": "<2-3 sentences referencing concrete endpoints/classes/models you saw>",
-      "tech": ["<specific lib/model/service>", ...],
-      "responsibilities": ["<verb-led bullet>", ...],
-      "files": ["<relative path 1>", "<relative path 2>"]
-    }}
-  ],
-  "edges": [
-    {{
-      "id": "<short_edge_id>",
-      "from": "<component id>",
-      "to": "<component id>",
-      "label": "<short call shape, e.g. POST /query (HTTP/JSON) or DB query>",
-      "protocol": "HTTP/JSON|gRPC|SDK|subprocess|fs|websocket|pub/sub|...",
-      "sync": "sync|async",
-      "data": "<short payload phrase>"
-    }}
-  ]
-}}
-```
-
-Mermaid rules (mirror the JSON sidecar — every Mermaid node must have a matching component id):
-- Start with `graph TD` (top-down).
-- Short snake_case node ids based on what THIS repo actually contains. Examples of GOOD ids depend on the repo: a web service might have `http_server`/`auth`/`db`; a game engine might have `renderer`/`physics`/`scene_graph`; a build tool might have `parser`/`emitter`/`fs`. Do NOT default to RAG-pipeline ids unless the repo is a RAG pipeline.
-- Node labels: `id["Name<br/><i>tech</i>"]`. Use `<br/>`, not real newlines, inside the brackets. Avoid double quotes inside the label string — use single quotes if needed.
-- Group by tier with `subgraph TierName ... end` when there are multiple tiers.
-- Edge syntax — each edge MUST be exactly one of these two forms and nothing else:
-    Sync:   `a -->|"label"| b`
-    Async:  `a -.->|"label"| b`
-  Do NOT write `<-->`, `<==>`, `<-.->`, doubled arrows, or chains like `a -->|"x"|<-->|"y"| b`. Each edge is a single arrow with one label between two nodes. Use TWO separate edges if data flows both ways.
-- Edge labels MUST be wrapped in `|"..."|` with double quotes. Do not use raw `|label|` or unquoted text.
-- {node_target} nodes total — use the REPO SIZE SIGNAL in the bootstrap user message to anchor that count. Collapse trivial helpers. Do NOT emit static-asset-only nodes (CSS/JS/font delivery).
-- Every node id must appear as a `components[].id`. Every Mermaid edge must appear in `edges[]`.
-- Keep the WHOLE answer (mermaid + json) under ~3500 tokens — the JSON sidecar gets cut off if you over-elaborate `description` or `responsibilities`. Keep them tight.
-
-Hard rules:
-- Name technologies, models, endpoints, and file paths ONLY from things you saw in tool observations. No inventions.
-- 1 to 3 file paths per component in `files`, drawn from observed paths.
-- `tech` lists 2–6 concrete entries inferred from imports/manifests.
-- The graph must be weakly connected: every node reachable from any other (the server will bridge isolated pieces if needed, but try to make this true).
-"""
-
-
-def _agent_diagram_initial_calls(
-    repo_id: str,
-    all_files: list[str],
-    profile: _SizeProfile | None = None,
-) -> list[tuple[str, dict]]:
-    """Force-bootstrap exploration: directory_tree, README, primary manifest, entry point.
-
-    For medium+ repos, also list_files for the largest top-level packages so the
-    agent starts with a real picture of the major subsystems instead of having
-    to discover them via grep.
-    """
-    calls: list[tuple[str, dict]] = [("directory_tree", {})]
-    if not all_files:
-        return calls
-
-    files_lc = [(f, f.lower()) for f in all_files]
-
-    def _find(predicate) -> str | None:
-        candidates = [f for f, fl in files_lc if predicate(fl)]
-        if not candidates:
-            return None
-        candidates.sort(key=lambda p: (p.count("/"), len(p)))
-        return candidates[0]
-
-    readme = _find(lambda fl: fl.endswith("readme.md") or fl.endswith("readme.rst") or fl.endswith("/readme") or fl == "readme")
-    if readme:
-        calls.append(("read_file", {"path": readme}))
-
-    manifest_priority = (
-        "package.json", "pyproject.toml", "requirements.txt",
-        "cargo.toml", "go.mod", "pom.xml", "gemfile", "dockerfile",
-    )
-    manifest = None
-    for mp in manifest_priority:
-        manifest = _find(lambda fl, mp=mp: fl == mp or fl.endswith("/" + mp))
-        if manifest:
-            break
-    if manifest:
-        calls.append(("read_file", {"path": manifest}))
-
-    entry_candidates = (
-        "app/main.py", "main.py", "app.py", "src/main.py",
-        "src/index.ts", "src/index.js", "index.ts", "index.js",
-        "server.py", "server.js", "src/app.py", "manage.py",
-    )
-    entry = None
-    for ec in entry_candidates:
-        if ec in all_files:
-            entry = ec
-            break
-    if not entry:
-        # Fallback: any *main* or *app* file shallow in the tree.
-        entry = _find(lambda fl: fl.endswith("main.py") or fl.endswith("app.py") or fl.endswith("index.ts") or fl.endswith("index.js"))
-    if entry:
-        calls.append(("read_file", {"path": entry}))
-
-    # For medium+ repos, seed the agent with directory listings of the largest
-    # top-level packages. This gives the model a real starting picture of the
-    # major subsystems instead of having to walk there via grep.
-    if profile is not None and profile.tier in ("medium", "large", "huge"):
-        top_dir_counts: dict[str, int] = {}
-        for fp in all_files:
-            top = fp.split("/", 1)[0] if "/" in fp else ""
-            if not top:
-                continue
-            top_dir_counts[top] = top_dir_counts.get(top, 0) + 1
-        # Skip dot/build/vendor dirs that rarely carry architectural signal.
-        skip_prefixes = (".", "_")
-        skip_exact = {"node_modules", "dist", "build", "target", "vendor",
-                      "venv", "env", "tests", "test", "docs", "doc",
-                      "examples", "example", "third_party", "deps"}
-        ranked = sorted(
-            (
-                (top, n) for top, n in top_dir_counts.items()
-                if not top.startswith(skip_prefixes) and top.lower() not in skip_exact
-            ),
-            key=lambda kv: -kv[1],
-        )
-        seed_count = {"medium": 3, "large": 5, "huge": 7}[profile.tier]
-        for top, _ in ranked[:seed_count]:
-            calls.append(("list_files", {"path": top}))
-
-    return calls
-
-
-_MERMAID_FENCE_RE = re.compile(r"```\s*mermaid\s+(.*?)```", re.DOTALL | re.IGNORECASE)
-_JSON_FENCE_RE = re.compile(r"```\s*json\s+(.*?)```", re.DOTALL | re.IGNORECASE)
-_MERMAID_DIRECTION_RE = re.compile(r"\bgraph\s+(TD|TB|LR|RL|BT)\b", re.IGNORECASE)
-
-
-def _extract_mermaid_and_sidecar(answer_text: str) -> tuple[str | None, dict | None]:
-    """Pull the ```mermaid``` block and the ```json``` sidecar out of a final answer."""
-    if not answer_text:
-        return None, None
-    m = _MERMAID_FENCE_RE.search(answer_text)
-    j = _JSON_FENCE_RE.search(answer_text)
-    if not m:
-        return None, None
-    mermaid = m.group(1).strip()
-    if not _MERMAID_DIRECTION_RE.search(mermaid):
-        return None, None
-    sidecar: dict | None = None
-    if j:
-        sidecar = _parse_json_from_llm(j.group(1))
-    if not isinstance(sidecar, dict) or not isinstance(sidecar.get("components"), list):
-        return mermaid, None
-    if not isinstance(sidecar.get("edges"), list):
-        sidecar["edges"] = []
-    return mermaid, sidecar
-
-
-def _format_observations(results: list[tuple[str, dict, str]], budget: int) -> tuple[str, str]:
-    """Build the assistant's tool-call replay + the user's observation block."""
-    compact_parts: list[str] = []
-    obs_parts: list[str] = []
-    for idx, (name, args, observation) in enumerate(results):
-        compact_parts.append(f'<tool_call name="{name}">{json.dumps(args)}</tool_call>')
-        obs = observation[:budget]
-        if len(observation) > budget:
-            obs += f"\n… [truncated, {len(observation)} chars total]"
-        obs_parts.append(f"--- [{idx + 1}/{len(results)}] {name} ---\n<observation>\n{obs}\n</observation>")
-    return "".join(compact_parts), "\n\n".join(obs_parts)
 
 
 # ── Hierarchical (large/huge) generator ──────────────────────────────────────
@@ -1731,14 +1211,8 @@ def _generate_subsystem_detail(
     raw = str(llm.complete(prompt))
     parsed = _parse_json_from_llm(raw)
     if not parsed or not isinstance(parsed.get("components"), list):
-        return {
-            "subsystem_id": sid,
-            "subsystem_label": subsystem.get("label"),
-            "components": [],
-            "edges": [],
-            "error": "subsystem JSON parse failed",
-            "raw": raw[:1500],
-        }
+        # Raised, not returned: a returned document is saved and shown as finished.
+        raise RuntimeError("The model returned invalid JSON for this subsystem.")
 
     if not isinstance(parsed.get("edges"), list):
         parsed["edges"] = []
@@ -1760,16 +1234,18 @@ def _run_subsystem_fanout(
     repo_id: str,
     subsystems: list[dict],
     all_files: list[str],
+    version: int,
 ) -> None:
     """Run subsystem detail jobs in parallel. Called from a daemon thread.
 
     Skips any subsystem whose detail file already exists. Errors are recorded
-    in the per-subsystem job tracker but do not stop the others.
+    in the per-subsystem job tracker but do not stop the others. Stops quietly
+    once `version` is outdated, i.e. the overview was replaced or deleted.
     """
     from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    sub_dir = _subsystem_dir(repo_id)
-    sub_dir.mkdir(parents=True, exist_ok=True)
+    def _outdated() -> bool:
+        return generated_version(repo_id, "diagrams") != version
 
     todo: list[dict] = []
     for s in subsystems:
@@ -1778,7 +1254,7 @@ def _run_subsystem_fanout(
         sid = s.get("id")
         if not sid:
             continue
-        if _subsystem_path(repo_id, sid).exists():
+        if _load_subsystem_detail(repo_id, sid) is not None:
             _set_subsystem_job(repo_id, sid, status="done", error=None)
             continue
         _set_subsystem_job(repo_id, sid, status="running", error=None)
@@ -1800,6 +1276,8 @@ def _run_subsystem_fanout(
 
     def _one(s: dict) -> tuple[str, dict | None, str | None]:
         sid = s["id"]
+        if _outdated():
+            return sid, None, None
         _push_flow_event(
             repo_id, "subsystem.start",
             f"Exploring {label_by_id.get(sid, sid)}…",
@@ -1814,6 +1292,8 @@ def _run_subsystem_fanout(
     with ThreadPoolExecutor(max_workers=_SUBSYSTEM_FANOUT_CONCURRENCY) as ex:
         futs = {ex.submit(_one, s): s["id"] for s in todo}
         for fut in as_completed(futs):
+            if _outdated():
+                continue
             sid = futs[fut]
             label = label_by_id.get(sid, sid)
             try:
@@ -1837,8 +1317,11 @@ def _run_subsystem_fanout(
                 )
                 continue
             try:
-                with open(_subsystem_path(repo_id, got_sid), "w", encoding="utf-8") as f:
-                    json.dump(result, f, indent=2)
+                if not write_generated(
+                    repo_id, "diagrams", version,
+                    _subsystem_path(repo_id, got_sid), json.dumps(result, indent=2),
+                ):
+                    continue
                 _set_subsystem_job(repo_id, got_sid, status="done", error=None)
                 comp_count = len(result.get("components") or [])
                 print(f"[subsystem_fanout] {repo_id}/{got_sid} done "
@@ -1858,13 +1341,13 @@ def _run_subsystem_fanout(
                     subsystem_id=got_sid, subsystem_label=label,
                 )
 
+    if _outdated():
+        return
     _push_flow_event(
         repo_id, "fanout.done",
         f"All {len(todo)} subsystem details ready",
         total=len(todo),
     )
-    if is_cancelled(repo_id):  # deleted while this was running
-        delete_derived_files(repo_id)
 
 
 def _augment_overview_with_subsystem_status(overview: dict, repo_id: str) -> dict:
@@ -1879,7 +1362,7 @@ def _augment_overview_with_subsystem_status(overview: dict, repo_id: str) -> dic
         sid = c.get("id")
         if not sid:
             continue
-        if _subsystem_path(repo_id, sid).exists():
+        if _load_subsystem_detail(repo_id, sid) is not None:
             c["subsystem_status"] = "done"
             continue
         job = _get_subsystem_job(repo_id, sid)
@@ -1904,12 +1387,18 @@ def _generate_system_doc_hierarchical(
           f"files={profile.file_count} top_dirs={profile.top_dir_count})",
           file=sys.stderr, flush=True)
 
+    version = generated_version(repo_id, "diagrams")
     overview = _generate_top_level_overview(repo_id, all_files, profile)
 
-    _DEPS_DIR.mkdir(exist_ok=True)
-    cache_path = _DEPS_DIR / f"{repo_id}_system.json"
-    with open(cache_path, "w", encoding="utf-8") as f:
-        json.dump(overview, f, indent=2)
+    # Any previous overview and its details stay usable until this point.
+    version = replace_overview(
+        repo_id, version, _DEPS_DIR / f"{repo_id}_system.json", json.dumps(overview, indent=2)
+    )
+    if version is None:
+        raise HTTPException(
+            status_code=409,
+            detail="The repo was re-indexed or deleted while its diagram was being generated.",
+        )
 
     subsystems = [c for c in (overview.get("components") or []) if c.get("is_subsystem")]
     if subsystems:
@@ -1922,7 +1411,7 @@ def _generate_system_doc_hierarchical(
                 _set_subsystem_job(repo_id, sid, status="pending", error=None)
         t = threading.Thread(
             target=_run_subsystem_fanout,
-            args=(repo_id, subsystems, all_files),
+            args=(repo_id, subsystems, all_files, version),
             daemon=True,
             name=f"subsystem-fanout-{repo_id}",
         )
@@ -1937,13 +1426,12 @@ def _run_single_subsystem(
     repo_id: str,
     subsystem: dict,
     all_files: list[str],
+    version: int,
 ) -> None:
     """Background runner used when a user requests a subsystem that wasn't
-    generated by the original fan-out (e.g. server restarted)."""
+    generated by the original fan-out (e.g. server restarted, or it failed)."""
     sid = subsystem.get("id") or ""
     label = subsystem.get("label") or sid
-    sub_dir = _subsystem_dir(repo_id)
-    sub_dir.mkdir(parents=True, exist_ok=True)
     _push_flow_event(
         repo_id, "subsystem.start",
         f"Exploring {label}…",
@@ -1951,8 +1439,11 @@ def _run_single_subsystem(
     )
     try:
         result = _generate_subsystem_detail(repo_id, subsystem, all_files)
-        with open(_subsystem_path(repo_id, sid), "w", encoding="utf-8") as f:
-            json.dump(result, f, indent=2)
+        if not write_generated(
+            repo_id, "diagrams", version,
+            _subsystem_path(repo_id, sid), json.dumps(result, indent=2),
+        ):
+            return
         _set_subsystem_job(repo_id, sid, status="done", error=None)
         _push_flow_event(
             repo_id, "subsystem.done",
@@ -1961,6 +1452,8 @@ def _run_single_subsystem(
             component_count=len(result.get("components") or []),
         )
     except Exception as exc:
+        if generated_version(repo_id, "diagrams") != version:
+            return
         _set_subsystem_job(repo_id, sid, status="error", error=str(exc))
         _push_flow_event(
             repo_id, "subsystem.error",
@@ -2116,15 +1609,40 @@ def _render_subsystem_mermaid(detail: dict) -> str:
     )
 
 
-def _generate_system_doc(repo_id: str) -> dict:
-    """Legacy one-shot generator powering the original D3 System tab.
+_OVERVIEW_LOCKS: dict[str, threading.Lock] = {}
 
-    Samples representative chunks, sends a single LLM call, parses + normalizes
-    the resulting components/edges JSON. Caches to deps/{repo_id}_system.json.
 
-    The newer agentic Mermaid generator lives in `_generate_system_flow_doc`
-    and writes to deps/{repo_id}_system_flow.json.
+def _generate_system_doc(repo_id: str, force: bool = False) -> dict:
+    """Return the System overview, generating and caching it when needed.
+
+    One generation runs per repo at a time, so the System and Flow tabs opening
+    together share a single result. `force` rebuilds it even when cached; the
+    cached one is only replaced once the new one is ready.
     """
+    cache_path = _DEPS_DIR / f"{repo_id}_system.json"
+
+    def _cached() -> dict | None:
+        if force or not cache_path.exists():
+            return None
+        with open(cache_path, "r", encoding="utf-8") as f:
+            return _augment_overview_with_subsystem_status(json.load(f), repo_id)
+
+    cached = _cached()
+    if cached is not None:
+        return cached
+    with _OVERVIEW_LOCKS.setdefault(repo_id, threading.Lock()):
+        cached = _cached()  # another request may have just finished it
+        if cached is not None:
+            return cached
+        _clear_flow_events(repo_id)
+        _push_flow_event(
+            repo_id, "kickoff",
+            "Regenerating architecture from scratch…" if force else "Starting architecture analysis…",
+        )
+        return _build_system_doc(repo_id)
+
+
+def _build_system_doc(repo_id: str) -> dict:
     files_path = _DEPS_DIR / f"{repo_id}_files.json"
     if not files_path.exists():
         raise HTTPException(status_code=404, detail="File list missing — re-index repo")
@@ -2136,7 +1654,7 @@ def _generate_system_doc(repo_id: str) -> dict:
     print(
         f"[system_diagram] {repo_id}: tier={profile.tier} files={profile.file_count} "
         f"top_dirs={profile.top_dir_count} sample_cap={profile.sample_cap} "
-        f"bucket_cap={profile.bucket_cap} target={profile.target_components}",
+        f"bucket_cap={profile.bucket_cap} target={profile.overview_target}",
         file=sys.stderr, flush=True,
     )
 
@@ -2145,44 +1663,6 @@ def _generate_system_doc(repo_id: str) -> dict:
     # diagrams fan out in the background. The per-tier overview_target keeps
     # tiny repos from being over-decomposed.
     return _generate_system_doc_hierarchical(repo_id, all_files, profile)
-
-    # NOTE: the legacy single-call path below is unreachable but kept around
-    # so we can re-enable it for a tier (e.g. tiny) without rewriting if the
-    # hierarchical pipeline turns out to overshoot for very small repos.
-    chunks = _sample_chunks_for_system(repo_id, profile=profile)
-    prompt = _build_system_prompt(all_files, chunks, profile)
-
-    # Prepend the indexed-repo identity hint so the model doesn't confuse the
-    # host product (this chat app) with the repo it's actually diagramming.
-    from agent import _repo_identity_blurb
-    id_blurb = _repo_identity_blurb(repo_id)
-    if id_blurb:
-        prompt = id_blurb + "\n" + prompt
-
-    llm = get_llm("system_diagram")
-    try:
-        raw = str(llm.complete(prompt))
-    except Exception as e:
-        raise HTTPException(
-            status_code=502,
-            detail={"message": "System diagram model call failed.", "raw": str(e)[:800]},
-        ) from e
-
-    parsed = _parse_json_from_llm(raw)
-    if not parsed or not isinstance(parsed.get("components"), list) or not isinstance(parsed.get("edges"), list):
-        print(f"[system_diagram] invalid JSON for repo {repo_id} (len={len(raw)}):\n{raw[:2000]}",
-              file=sys.stderr, flush=True)
-        raise HTTPException(
-            status_code=502,
-            detail={"message": "Nemotron returned invalid system JSON.", "raw": raw[:1500]},
-        )
-
-    normalized = _normalize_parsed_doc(parsed, repo_id)
-    _DEPS_DIR.mkdir(exist_ok=True)
-    cache_path = _DEPS_DIR / f"{repo_id}_system.json"
-    with open(cache_path, "w", encoding="utf-8") as f:
-        json.dump(normalized, f, indent=2)
-    return normalized
 
 
 def _generate_system_flow_doc(repo_id: str) -> dict:
@@ -2206,12 +1686,14 @@ def _generate_system_flow_doc(repo_id: str) -> dict:
         # Reuses the System tab's cache + fan-out infrastructure. The user
         # pays the System overview cost once, regardless of which tab they
         # opened first.
-        _clear_flow_events(repo_id)
-        _push_flow_event(repo_id, "kickoff", "Starting architecture analysis…")
         _generate_system_doc(repo_id)
 
-    with open(overview_path, "r", encoding="utf-8") as f:
-        overview = json.load(f)
+    version = generated_version(repo_id, "diagrams")
+    try:
+        with open(overview_path, "r", encoding="utf-8") as f:
+            overview = json.load(f)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=409, detail="The repo was re-indexed or deleted. Try again.") from exc
 
     flow_doc = {
         "repo_id": repo_id,
@@ -2223,10 +1705,10 @@ def _generate_system_flow_doc(repo_id: str) -> dict:
         "is_overview": True,
     }
 
-    _DEPS_DIR.mkdir(exist_ok=True)
-    cache_path = _DEPS_DIR / f"{repo_id}_system_flow.json"
-    with open(cache_path, "w", encoding="utf-8") as f:
-        json.dump(flow_doc, f, indent=2)
+    write_generated(
+        repo_id, "diagrams", version,
+        _DEPS_DIR / f"{repo_id}_system_flow.json", json.dumps(flow_doc, indent=2),
+    )
 
     # Annotate subsystem statuses on the live response so the frontend can
     # paint pending/ready badges immediately. Stays out of the cache so the
@@ -2234,7 +1716,6 @@ def _generate_system_flow_doc(repo_id: str) -> dict:
     if flow_doc.get("hierarchical"):
         return _augment_overview_with_subsystem_status(flow_doc, repo_id)
     return flow_doc
-
 
 
 @router.get("/system_flow/{repo_id}")
@@ -2266,43 +1747,8 @@ def regenerate_system_flow(repo_id: RepoId):
     if not collection_exists(repo_id):
         raise HTTPException(status_code=404, detail="Repo not indexed")
 
-    # Drop the System overview + subsystem cache so the regen takes effect.
-    sys_cache = _DEPS_DIR / f"{repo_id}_system.json"
-    sys_backup: str | None = None
-    if sys_cache.exists():
-        try:
-            sys_backup = sys_cache.read_text(encoding="utf-8")
-        except OSError:
-            sys_backup = None
-        sys_cache.unlink()
-    sub_dir = _subsystem_dir(repo_id)
-    if sub_dir.exists():
-        for p in sub_dir.glob("*.json"):
-            try:
-                p.unlink()
-            except OSError:
-                pass
-    _clear_subsystem_jobs(repo_id)
-    _clear_flow_events(repo_id)
-    _push_flow_event(repo_id, "kickoff", "Regenerating architecture from scratch…")
-    flow_cache = _DEPS_DIR / f"{repo_id}_system_flow.json"
-    if flow_cache.exists():
-        try:
-            flow_cache.unlink()
-        except OSError:
-            pass
-
-    try:
-        return _generate_system_flow_doc(repo_id)
-    except HTTPException:
-        # Restore the previous System overview so the rest of the app stays usable.
-        if sys_backup is not None:
-            try:
-                _DEPS_DIR.mkdir(exist_ok=True)
-                sys_cache.write_text(sys_backup, encoding="utf-8")
-            except OSError:
-                pass
-        raise
+    _generate_system_doc(repo_id, force=True)
+    return _generate_system_flow_doc(repo_id)
 
 
 @router.get("/system_flow/{repo_id}/events")
@@ -2344,46 +1790,22 @@ def get_system_flow_status(repo_id: RepoId):
 
 
 @router.get("/system_flow/{repo_id}/subsystem/{subsystem_id}")
-def get_subsystem_flow(repo_id: RepoId, subsystem_id: str):
+def get_subsystem_flow(repo_id: RepoId, subsystem_id: str, background_tasks: BackgroundTasks):
     """Return the Mermaid view of one subsystem.
 
     Mirrors GET /system/{repo}/subsystem/{id} but renders Mermaid from the
     cached System subsystem detail instead of returning the raw JSON.
     """
-    if not collection_exists(repo_id):
-        raise HTTPException(status_code=404, detail="Repo not indexed")
-
-    overview_path = _DEPS_DIR / f"{repo_id}_system.json"
-    if not overview_path.exists():
-        raise HTTPException(
-            status_code=404,
-            detail="Top-level overview not generated yet — open /system_flow/{repo_id} first",
-        )
-
-    detail_path = _subsystem_path(repo_id, subsystem_id)
-    if detail_path.exists():
-        try:
-            with open(detail_path, "r", encoding="utf-8") as f:
-                detail = json.load(f)
-        except (OSError, json.JSONDecodeError) as exc:
-            raise HTTPException(status_code=502, detail=f"Subsystem cache unreadable: {exc}") from exc
-        return {
-            "subsystem_id": subsystem_id,
-            "subsystem_label": detail.get("subsystem_label"),
-            "components": detail.get("components") or [],
-            "edges": detail.get("edges") or [],
-            "mermaid": _render_subsystem_mermaid(detail),
-        }
-
-    job = _get_subsystem_job(repo_id, subsystem_id)
-    if job and job.get("status") == "running":
-        return JSONResponse(status_code=202, content={"status": "running"})
-    if job and job.get("status") == "error":
-        return JSONResponse(
-            status_code=502,
-            content={"status": "error", "error": str(job.get("error") or "")[:300]},
-        )
-    return JSONResponse(status_code=202, content={"status": "pending"})
+    detail = get_subsystem(repo_id, subsystem_id, background_tasks)
+    if isinstance(detail, JSONResponse):  # not ready yet, or failed
+        return detail
+    return {
+        "subsystem_id": subsystem_id,
+        "subsystem_label": detail.get("subsystem_label"),
+        "components": detail.get("components") or [],
+        "edges": detail.get("edges") or [],
+        "mermaid": _render_subsystem_mermaid(detail),
+    }
 
 
 @router.get("/system/{repo_id}")
@@ -2391,16 +1813,8 @@ def get_system(repo_id: RepoId):
     if not collection_exists(repo_id):
         raise HTTPException(status_code=404, detail="Repo not indexed")
 
-    cache_path = _DEPS_DIR / f"{repo_id}_system.json"
-    if cache_path.exists():
-        with open(cache_path, "r", encoding="utf-8") as f:
-            cached = json.load(f)
-        # Hierarchical overviews need their per-subsystem statuses recomputed
-        # on every fetch so the frontend sees fan-out progress live.
-        return _augment_overview_with_subsystem_status(cached, repo_id)
-
-    _clear_flow_events(repo_id)
-    _push_flow_event(repo_id, "kickoff", "Starting architecture analysis…")
+    # A cached overview still gets its per-subsystem statuses recomputed on every
+    # fetch, so the frontend sees fan-out progress live.
     return _generate_system_doc(repo_id)
 
 
@@ -2409,39 +1823,7 @@ def regenerate_system(repo_id: RepoId):
     """Force-rebuild the system diagram, bypassing cache."""
     if not collection_exists(repo_id):
         raise HTTPException(status_code=404, detail="Repo not indexed")
-    cache_path = _DEPS_DIR / f"{repo_id}_system.json"
-    backup_text: str | None = None
-    if cache_path.exists():
-        try:
-            backup_text = cache_path.read_text(encoding="utf-8")
-        except OSError:
-            backup_text = None
-        cache_path.unlink()
-
-    # Wipe the per-subsystem detail cache + in-memory job tracker so the new
-    # overview's subsystems aren't shadowed by stale "done" entries.
-    sub_dir = _subsystem_dir(repo_id)
-    if sub_dir.exists():
-        for p in sub_dir.glob("*.json"):
-            try:
-                p.unlink()
-            except OSError:
-                pass
-    _clear_subsystem_jobs(repo_id)
-    _clear_flow_events(repo_id)
-    _push_flow_event(repo_id, "kickoff", "Regenerating architecture from scratch…")
-
-    try:
-        return _generate_system_doc(repo_id)
-    except HTTPException:
-        # Regeneration failed — restore previous cache so GET /system does not stay 502.
-        if backup_text is not None:
-            try:
-                _DEPS_DIR.mkdir(exist_ok=True)
-                cache_path.write_text(backup_text, encoding="utf-8")
-            except OSError:
-                pass
-        raise
+    return _generate_system_doc(repo_id, force=True)
 
 
 @router.get("/system/{repo_id}/subsystem/{subsystem_id}")
@@ -2453,7 +1835,8 @@ def get_subsystem(repo_id: RepoId, subsystem_id: str, background_tasks: Backgrou
       202 + {status:running} — fan-out is producing this subsystem; client should poll
       202 + {status:running} — first request after a server restart self-triggers
                                 generation in the background
-      502 + {status:error}   — last attempt errored; client can show the message
+      502 + {status:error}   — last attempt errored; client can show the message,
+                                and the request after that tries again
 
     Always require the top-level overview to exist first (it's the source of
     truth for which subsystem ids are legal and what their root_paths are).
@@ -2468,22 +1851,24 @@ def get_subsystem(repo_id: RepoId, subsystem_id: str, background_tasks: Backgrou
             detail="Top-level overview not generated yet — open /system/{repo_id} first",
         )
 
-    detail_path = _subsystem_path(repo_id, subsystem_id)
-    if detail_path.exists():
-        with open(detail_path, "r", encoding="utf-8") as f:
-            return json.load(f)
+    version = generated_version(repo_id, "diagrams")
+    detail = _load_subsystem_detail(repo_id, subsystem_id)
+    if detail is not None:
+        return detail
 
     job = _get_subsystem_job(repo_id, subsystem_id)
     if job and job.get("status") == "running":
         return JSONResponse(status_code=202, content={"status": "running"})
-    if job and job.get("status") == "error":
+    if job and job.get("status") == "error" and not job.get("reported"):
+        _set_subsystem_job(repo_id, subsystem_id, reported=True)
         return JSONResponse(
             status_code=502,
             content={"status": "error", "error": str(job.get("error") or "")[:300]},
         )
 
-    # Either no job has ever run for this subsystem, or it was marked pending
-    # but never dispatched (e.g. server restart). Self-trigger now.
+    # Either no job has ever run for this subsystem, it was marked pending but
+    # never dispatched (e.g. server restart), or the user is retrying one whose
+    # error they have already seen. Self-trigger now.
     try:
         with open(overview_path, "r", encoding="utf-8") as f:
             overview = json.load(f)
@@ -2509,8 +1894,8 @@ def get_subsystem(repo_id: RepoId, subsystem_id: str, background_tasks: Backgrou
     except (OSError, json.JSONDecodeError) as exc:
         raise HTTPException(status_code=502, detail=f"File list unreadable: {exc}") from exc
 
-    _set_subsystem_job(repo_id, subsystem_id, status="running", error=None)
-    background_tasks.add_task(_run_single_subsystem, repo_id, subsystem, all_files)
+    _set_subsystem_job(repo_id, subsystem_id, status="running", error=None, reported=False)
+    background_tasks.add_task(_run_single_subsystem, repo_id, subsystem, all_files, version)
     return JSONResponse(status_code=202, content={"status": "running"})
 
 
@@ -2541,7 +1926,7 @@ def get_subsystems_status(repo_id: RepoId):
         sid = c.get("id")
         if not sid:
             continue
-        if _subsystem_path(repo_id, sid).exists():
+        if _load_subsystem_detail(repo_id, sid) is not None:
             status = "done"
             err = None
         else:
@@ -2566,16 +1951,13 @@ class NarrativeRequest(BaseModel):
 
 def _retrieve_rag_chunks(repo_id: str, question: str, k: int = 5) -> list[dict]:
     """Mirror the embed -> Chroma -> rerank pipeline from query.py."""
-    from llm import get_embed_adapter
     from query import _reranker  # lazy import avoids circular load
-
-    adapter, _ = get_embed_adapter()
-    query_embedding = adapter.embed(question)
 
     collection = get_collection(repo_id)
     count = collection.count()
     if count == 0:
         return []
+    query_embedding = embed_query(collection, question)
 
     results = collection.query(
         query_embeddings=[query_embedding],
@@ -2908,7 +2290,7 @@ def post_zoom(repo_id: RepoId, request: ZoomRequest):
 
     # In-memory cache key — same question + component returns instantly on replay
     q_key = hashlib.md5((request.question + "||" + request.narration).encode("utf-8")).hexdigest()
-    cache_key = (repo_id, request.component_id, q_key)
+    cache_key = (repo_id, generated_version(repo_id, "diagrams"), request.component_id, q_key)
     if cache_key in _zoom_cache:
         return _zoom_cache[cache_key]
 
@@ -3188,6 +2570,7 @@ def post_trace_impact(repo_id: RepoId, request: TraceImpactRequest):
 
     trace_key = (
         repo_id,
+        generated_version(repo_id, "diagrams"),
         origin_file or "",
         hashlib.md5((request.question or "").encode("utf-8")).hexdigest(),
     )

@@ -1881,7 +1881,7 @@ async function openCodeViewer(filePath, startLine, endLine) {
       const res = await fetch(`${API}/file/${encodeURIComponent(REPO_ID)}?path=${encodeURIComponent(filePath)}`);
       if (res.ok) {
         const data = await res.json();
-        file = { language: data.language, content: data.content };
+        file = { language: data.language, content: data.content, notice: data.notice };
         FILES[filePath] = file;
       }
     } catch (_) { /* skip */ }
@@ -1903,6 +1903,7 @@ async function openCodeViewer(filePath, startLine, endLine) {
           parts.map(p => `<span style="color:var(--text-3)">${esc(p)}/</span>`).join("") +
           `<span class="fname">${esc(fname)}</span>` +
         `</span>` +
+        (file.notice ? `<span style="font-size:11px;color:var(--text-3);">${esc(file.notice)}</span>` : "") +
         `<span style="margin-left:auto;font-family:var(--font-code);font-size:10px;padding:2px 6px;border-radius:3px;background:rgba(122,162,247,.1);color:var(--blue);border:1px solid rgba(122,162,247,.2);">${file.language}</span>` +
       `</div>` +
       `<div id="code-scroll-${layerId}" style="flex:1;overflow:auto;scrollbar-width:thin;scrollbar-color:var(--bg-hover) transparent;">` +

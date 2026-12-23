@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import re
 import threading
 from dataclasses import dataclass, field
@@ -42,8 +41,7 @@ from fastapi.responses import PlainTextResponse
 from constants import RepoId
 from db import collection_exists, get_collection
 from llm import get_llm
-from progress import is_cancelled
-from projects import delete_derived_files
+from projects import generated_version, write_generated
 from system import _parse_json_from_llm, _sample_chunks_for_system
 
 router = APIRouter()
@@ -181,9 +179,18 @@ class _ComponentMap:
 
 
 class _OnboardingAgent:
-    def __init__(self, concurrency: int = _CONCURRENCY):
+    def __init__(self, repo_id: str, concurrency: int = _CONCURRENCY):
         self._llm = get_llm("system_diagram")
         self._sem = asyncio.Semaphore(concurrency)
+        self._repo_id = repo_id
+        self._version = generated_version(repo_id, "onboarding")
+
+    def _write(self, path: Path, content: str) -> None:
+        """Write one artifact atomically, so a reader sees the old file or the
+        new one and the background pass can safely replace cheap-pass output.
+        Stops the pass if the repo was re-indexed or deleted since it began."""
+        if not write_generated(self._repo_id, "onboarding", self._version, path, content):
+            raise RuntimeError("the repo was re-indexed or deleted while docs were being generated")
 
     async def _complete(self, prompt: str) -> str:
         async with self._sem:
@@ -198,7 +205,6 @@ class _OnboardingAgent:
         formatted dump of that JSON, or a Mermaid diagram rendered directly
         from the verified graph. Safe to run every upload.
         """
-        (output_dir / "diagrams").mkdir(parents=True, exist_ok=True)
         # Clear the rich marker so a re-run flips the frontend back into
         # polling state until the new RAG pass finishes.
         try:
@@ -210,11 +216,11 @@ class _OnboardingAgent:
         cm = await self._reduce_component_map(batch_summaries)
         cm = _verify_component_map(cm, repo_id)
 
-        _atomic_write(output_dir / "component_map.json",
-                      json.dumps(cm.to_dict(), indent=2))
+        self._write(output_dir / "component_map.json",
+                    json.dumps(cm.to_dict(), indent=2))
 
         for rel, content in _render_skeleton_artifacts(cm).items():
-            _atomic_write(output_dir / rel, content)
+            self._write(output_dir / rel, content)
 
         return cm
 
@@ -253,13 +259,13 @@ class _OnboardingAgent:
             if isinstance(content, Exception) or not isinstance(content, str):
                 # Cheap-pass skeleton stays in place. Don't overwrite with garbage.
                 continue
-            _atomic_write(output_dir / name, content)
+            self._write(output_dir / name, content)
 
         # Tour depends on the freshly-written architecture + data_flows docs.
         try:
             tour = await self._rag_onboarding_tour(cm, output_dir)
             if tour:
-                _atomic_write(output_dir / "onboarding_tour.md", tour)
+                self._write(output_dir / "onboarding_tour.md", tour)
         except Exception:
             pass
 
@@ -270,14 +276,14 @@ class _OnboardingAgent:
             seq = await self._rag_mermaid_flows(cm, node_chunks)
             cleaned = _clean_mermaid(seq)
             if cleaned:
-                _atomic_write(output_dir / "diagrams" / "key_flows.mmd", cleaned)
+                self._write(output_dir / "diagrams" / "key_flows.mmd", cleaned)
         except Exception:
             pass
 
         # Marker write must come last — the frontend treats its presence as
         # "all rich content is on disk, stop polling."
         try:
-            _atomic_write(output_dir / _RICH_MARKER, "ok\n")
+            self._write(output_dir / _RICH_MARKER, "ok\n")
         except OSError:
             pass
 
@@ -1069,20 +1075,6 @@ def _clean_mermaid(raw: str) -> str:
     return text.strip()
 
 
-def _atomic_write(path: Path, content: str) -> None:
-    """Write `content` to `path` atomically.
-
-    `os.replace` is atomic on POSIX (and best-effort atomic on Windows), so a
-    concurrent reader sees either the old file or the new one — never a
-    half-written mix. This is the contract that lets the background RAG pass
-    overwrite cheap-pass artifacts safely.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + f".tmp.{os.getpid()}")
-    tmp.write_text(content, encoding="utf-8")
-    os.replace(tmp, path)
-
-
 def _onboarding_dir(repo_id: str) -> Path:
     return _DEPS_DIR / f"{repo_id}_onboarding"
 
@@ -1128,9 +1120,8 @@ def run_cheap_sync(repo_id: str) -> bool:
             return False
         chunks = [_Chunk.from_chroma(item) for item in sampled]
         out_dir = _onboarding_dir(repo_id)
-        out_dir.mkdir(parents=True, exist_ok=True)
 
-        agent = _OnboardingAgent()
+        agent = _OnboardingAgent(repo_id)
         asyncio.run(agent.run_cheap(chunks, out_dir, repo_id))
         return True
     except Exception as e:
@@ -1145,10 +1136,8 @@ def schedule_rag_background(repo_id: str) -> None:
             out_dir = _onboarding_dir(repo_id)
             if not (out_dir / "component_map.json").exists():
                 return
-            agent = _OnboardingAgent()
+            agent = _OnboardingAgent(repo_id)
             asyncio.run(agent.run_rag(out_dir, repo_id))
-            if is_cancelled(repo_id):  # deleted while this was running
-                delete_derived_files(repo_id)
         except Exception as e:
             print(f"[onboarding] RAG pass failed for {repo_id}: {e!r}")
 
@@ -1161,7 +1150,7 @@ def schedule_rag_background(repo_id: str) -> None:
 
 
 @router.post("/onboarding/{repo_id}")
-async def post_onboarding(repo_id: RepoId):
+def post_onboarding(repo_id: RepoId):
     if not collection_exists(repo_id):
         raise HTTPException(status_code=404, detail="Repo not indexed")
 
@@ -1171,14 +1160,18 @@ async def post_onboarding(repo_id: RepoId):
 
     chunks = [_Chunk.from_chroma(item) for item in sampled]
     out_dir = _onboarding_dir(repo_id)
-    out_dir.mkdir(parents=True, exist_ok=True)
 
-    agent = _OnboardingAgent()
-    try:
+    async def _run() -> None:
+        agent = _OnboardingAgent(repo_id)
         await agent.run_cheap(chunks, out_dir, repo_id)
         # On manual regen, run RAG inline so the user gets the rich version
         # back in the response — same contract as the original endpoint.
         await agent.run_rag(out_dir, repo_id)
+
+    try:
+        # A sync route with its own event loop: the Chroma reads in these passes
+        # block, and on the server's loop they would stall every other request.
+        asyncio.run(_run())
     except HTTPException:
         raise
     except Exception as exc:

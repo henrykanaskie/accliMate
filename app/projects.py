@@ -3,12 +3,13 @@ import json
 import os
 import shutil
 from datetime import datetime, timezone
-from threading import Lock
+from pathlib import Path
+from threading import Lock, RLock
 from urllib.parse import urlparse
 
 from fastapi import APIRouter
 from constants import RepoId, clone_dir
-from db import drop_collection, get_client
+from db import drop_index, get_client
 from progress import INDEXING_PROGRESS, PROGRESS_LOCK, cancel_repo, is_cancelled
 
 REGISTRY_PATH = "deps/projects.json"
@@ -113,14 +114,74 @@ def _project_display_name(entry: dict) -> str:
     return "Unlabeled indexed repo"
 
 
-def delete_derived_files(repo_id: str) -> None:
-    """Remove everything generated for a repo under deps/."""
+# Diagrams and onboarding docs come from slow model calls that can outlive the
+# index they describe. Each kind has a version per repo that moves on whenever
+# its files are discarded. A writer notes the version before it starts, and its
+# result is dropped if the version has changed since.
+_GENERATED = {
+    "diagrams": ("system.json", "system_flow.json", "subsystems"),
+    "onboarding": ("onboarding",),
+}
+_versions: dict[tuple[str, str], int] = {}
+_GENERATED_LOCK = RLock()
+
+
+def generated_version(repo_id: str, kind: str) -> int:
+    with _GENERATED_LOCK:
+        return _versions.get((repo_id, kind), 0)
+
+
+def write_generated(repo_id: str, kind: str, version: int, path: Path, text: str) -> bool:
+    """Atomically write a generated file. Returns False if `version` is outdated."""
+    with _GENERATED_LOCK:
+        if generated_version(repo_id, kind) != version:
+            return False
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(text, encoding="utf-8")
+        os.replace(tmp, path)
+        return True
+
+
+def _remove(path: str) -> None:
+    try:
+        shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+    except OSError:
+        pass
+
+
+def purge_generated(repo_id: str, *kinds: str) -> None:
+    """Discard generated files of the given kinds (default: all of them)."""
     clone_dir(repo_id)  # refuses anything that is not a plain repo id
-    for path in glob.glob(f"deps/{repo_id}_*"):
-        try:
-            shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
-        except OSError:
-            pass
+    with _GENERATED_LOCK:
+        for kind in kinds or _GENERATED:
+            _versions[(repo_id, kind)] = generated_version(repo_id, kind) + 1
+            for name in _GENERATED[kind]:
+                _remove(f"deps/{repo_id}_{name}")
+
+
+def replace_overview(repo_id: str, version: int, path: Path, text: str) -> int | None:
+    """Swap in a new architecture overview and discard every diagram made from
+    the old one. Returns the new version, or None if `version` is outdated."""
+    with _GENERATED_LOCK:
+        if generated_version(repo_id, "diagrams") != version:
+            return None
+        new = path.with_name(path.name + ".tmp")
+        new.write_text(text, encoding="utf-8")
+        _versions[(repo_id, "diagrams")] = version + 1
+        for name in _GENERATED["diagrams"]:
+            if name != "system.json":  # replaced below, so readers never miss it
+                _remove(f"deps/{repo_id}_{name}")
+        os.replace(new, path)
+        return version + 1
+
+
+def delete_derived_files(repo_id: str) -> None:
+    """Remove everything stored for a repo under deps/."""
+    with _GENERATED_LOCK:
+        purge_generated(repo_id)
+        for path in glob.glob(f"deps/{repo_id}_*"):
+            _remove(path)
 
 
 @router.delete("/projects/{repo_id}")
@@ -130,11 +191,8 @@ def delete_project(repo_id: RepoId):
     with _LOCK:
         entries = [e for e in _read() if e.get("repo_id") != repo_id]
         _write_atomic(entries)
-    # Remove Chroma collection and deps files if present
-    try:
-        drop_collection(repo_id)
-    except Exception:
-        pass
+    # Remove Chroma collections and deps files if present
+    drop_index(repo_id)
     delete_derived_files(repo_id)
     try:
         shutil.rmtree(clone_path)

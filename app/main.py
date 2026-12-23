@@ -29,12 +29,11 @@ def health():
     return {"status": "ok"}
 
 
-# Finish or undo an index swap that a crash interrupted
-from db import recover_swaps
-recover_swaps()
+from db import lock_data_dir
+lock_data_dir()
 
 # Import and include routers once each module is implemented
-from ingest import router as ingest_router
+from ingest import recover_runs, router as ingest_router
 from files import router as files_router
 from query import router as query_router
 from trace import router as trace_router
@@ -42,7 +41,10 @@ from system import router as system_router
 from onboarding import router as onboarding_router
 from projects import router as projects_router
 from agent import router as agent_router
-# from speech import router as speech_router
+
+# Finish or undo index runs that a crash interrupted
+recover_runs()
+
 app.include_router(ingest_router)
 app.include_router(files_router)
 app.include_router(query_router)
@@ -51,7 +53,6 @@ app.include_router(system_router)
 app.include_router(onboarding_router)
 app.include_router(projects_router)
 app.include_router(agent_router)
-# app.include_router(speech_router)
 
 app.mount(
     "/",

@@ -1,12 +1,15 @@
 """GET /files/{repo_id}, GET /file/{repo_id}, and GET /architecture/{repo_id} endpoints.
 
-File content is reconstructed from the chunks already stored in Chroma at
-ingestion time — we do not keep the clone on disk.
+File content comes from the text saved in deps/{repo_id}_source.db at ingestion
+time, since the clone is not kept on disk. Repos indexed before that existed
+fall back to rebuilding the file from its Chroma chunks.
 """
 from __future__ import annotations
 
 import json
 import os
+import sqlite3
+from contextlib import closing
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -30,11 +33,62 @@ def list_files(repo_id: RepoId):
         return {"repo_id": repo_id, "files": json.load(f)}
 
 
-def reconstruct_file(repo_id: str, path: str) -> dict | None:
-    """Reconstruct file content from sorted Chroma chunks.
+# Longer files are cut here so one huge data file cannot freeze the viewer.
+MAX_SOURCE_CHARS = 500_000
 
-    Returns {file_path, language, content, line_count} or None if not found.
+
+def save_sources(db_path: str, files: list[dict]) -> None:
+    """Save the text of every collected file. See collect_files for the shape."""
+    if os.path.exists(db_path):
+        os.remove(db_path)
+    with closing(sqlite3.connect(db_path)) as con, con:
+        con.execute("CREATE TABLE source (path TEXT PRIMARY KEY, language TEXT, content TEXT, truncated INTEGER)")
+        for f in files:
+            try:
+                with open(f["path"], "r", encoding="utf-8", errors="ignore") as fh:
+                    content = fh.read(MAX_SOURCE_CHARS + 1)
+                truncated = len(content) > MAX_SOURCE_CHARS
+                if truncated:
+                    content = content[:MAX_SOURCE_CHARS]
+                    content = content[:content.rfind("\n") + 1] or content
+                con.execute(
+                    "INSERT INTO source VALUES (?, ?, ?, ?)",
+                    (f["rel_path"], f["language"], content, truncated),
+                )
+            except (OSError, UnicodeEncodeError) as e:
+                print(f"Warning: source not saved for {f['rel_path']!r}: {e}")
+
+
+def _read_source(repo_id: str, path: str) -> dict | None:
+    db_path = os.path.abspath(f"deps/{repo_id}_source.db")
+    if not os.path.exists(db_path):
+        return None
+    with closing(sqlite3.connect(f"{Path(db_path).as_uri()}?mode=ro", uri=True)) as con:
+        row = con.execute(
+            "SELECT language, content, truncated FROM source WHERE path = ?", (path,)
+        ).fetchone()
+    if row is None:
+        return None
+    language, content, truncated = row
+    return {
+        "file_path": path,
+        "language": language,
+        "content": content,
+        "line_count": len(content.splitlines()),
+        "notice": "Only the start of this large file is shown." if truncated else None,
+    }
+
+
+def reconstruct_file(repo_id: str, path: str) -> dict | None:
+    """Return a file's content as indexed, or None if not found.
+
+    Shape: {file_path, language, content, line_count, notice}. `notice` is a
+    warning for the reader when the content is not the exact full file.
     """
+    saved = _read_source(repo_id, path)
+    if saved is not None:
+        return saved
+
     collection = get_collection(repo_id)
     results = collection.get(
         where={"file_path": path},
@@ -65,12 +119,13 @@ def reconstruct_file(repo_id: str, path: str) -> dict | None:
         "language": language,
         "content": content,
         "line_count": len(lines_by_num),
+        "notice": "Rebuilt from search chunks, so some lines may be wrong or missing. Re-index the repo to fix this.",
     }
 
 
 @router.get("/file/{repo_id}")
 def get_file_content(repo_id: RepoId, path: str):
-    """Reconstruct file content from sorted Chroma chunks.
+    """Return one file's content.
 
     `path` is a query parameter, e.g. /file/{repo_id}?path=auth/login.py
     """
@@ -79,7 +134,7 @@ def get_file_content(repo_id: RepoId, path: str):
     result = reconstruct_file(repo_id, path)
     if result is None:
         raise HTTPException(status_code=404, detail="File not found")
-    return {"file_path": result["file_path"], "language": result["language"], "content": result["content"]}
+    return {k: result[k] for k in ("file_path", "language", "content", "notice")}
 
 
 _EXT_TO_LANGUAGE = {
