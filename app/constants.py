@@ -118,6 +118,10 @@ AST_LANGUAGES = {
 DATA_EXTENSIONS = {".csv", ".json"}
 MAX_DATA_SAMPLE_CHARS = 3000
 
+# The model ships its own code, so the exact revision is pinned.
+EMBED_MODEL = "Salesforce/codet5p-110m-embedding"
+EMBED_MODEL_REVISION = "d9f3a534af4252f04b10cd9f78e05037542d10f6"
+
 
 def get_repo_id(repo_url: str) -> str:
     return hashlib.md5(repo_url.encode()).hexdigest()

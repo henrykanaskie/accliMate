@@ -5,8 +5,11 @@ import json
 import os
 from functools import lru_cache
 
+from fastapi import HTTPException
 from llama_index.llms.nvidia import NVIDIA
 from pydantic import BaseModel
+
+from constants import EMBED_MODEL, EMBED_MODEL_REVISION
 
 ROLE_CONFIG: dict[str, dict] = {
     "qa": {
@@ -166,10 +169,10 @@ def get_embed_adapter():
         from transformers import AutoModel, AutoTokenizer
 
         tokenizer = AutoTokenizer.from_pretrained(
-            "Salesforce/codet5p-110m-embedding", trust_remote_code=True
+            EMBED_MODEL, revision=EMBED_MODEL_REVISION, trust_remote_code=True
         )
         model = AutoModel.from_pretrained(
-            "Salesforce/codet5p-110m-embedding", trust_remote_code=True
+            EMBED_MODEL, revision=EMBED_MODEL_REVISION, trust_remote_code=True
         )
         model.eval()
 
@@ -210,21 +213,40 @@ def get_embed_adapter():
     return _embed_adapter, _embed_provider
 
 
+def embed_query(collection, text: str) -> list[float]:
+    """Embed a query for `collection`, refusing a model other than the one that built it."""
+    adapter, provider = get_embed_adapter()
+    built_with = (collection.metadata or {}).get("embed_model")
+    if built_with and built_with != provider:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"This repo was indexed with the {built_with!r} embedding model but {provider!r} is "
+                "loaded now. Install the versions in requirements.txt, or re-index the repo."
+            ),
+        )
+    return adapter.embed(text)
+
+
 # ── Small helpers ────────────────────────────────────────────────────────────
 
 def extract_citations(answer: str, chunks: list[dict] | None = None) -> list[dict]:
-    """Extract [file_path:line] citations the model actually wrote."""
+    """Extract [file_path:line] and [file_path:start-end] citations the model actually wrote."""
     import re as _re
 
-    pattern = r'\[([^\]]+):(\d+)\]'
+    pattern = r'\[([^\[\]]+):(\d+)(?:-(\d+))?\]'
     found = _re.findall(pattern, answer)
     citations = []
-    seen: set[tuple[str, str]] = set()
-    for file_path, line_str in found:
-        key = (file_path, line_str)
+    seen: set[tuple[str, str, str]] = set()
+    for file_path, start, end in found:
+        key = (file_path, start, end)
         if key not in seen:
             seen.add(key)
-            citations.append({"file_path": file_path, "start_line": int(line_str)})
+            citations.append({
+                "file_path": file_path,
+                "start_line": int(start),
+                "end_line": int(end or start),
+            })
     return citations
 
 

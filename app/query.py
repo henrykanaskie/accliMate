@@ -1,3 +1,5 @@
+import json
+import os
 import re
 
 from fastapi import APIRouter, HTTPException
@@ -5,13 +7,13 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sentence_transformers import CrossEncoder
 
-from constants import RepoId
+from constants import RepoId, files_list_path
 from db import collection_exists, get_collection
 from llm import (
     Turn,
+    embed_query,
     extract_citations,
     get_agent_llm,
-    get_embed_adapter,
     get_llm,
     iter_deltas,
     ndjson_event,
@@ -154,16 +156,21 @@ ANSWER:"""
 _reranker = CrossEncoder("cross-encoder/ms-marco-MiniLM-L-6-v2")
 
 
+def _files_in_scope(repo_id: str, scope: str) -> list[str]:
+    path = files_list_path(repo_id)
+    if not os.path.exists(path):
+        return []
+    with open(path, "r", encoding="utf-8") as f:
+        return [p for p in json.load(f) if scope in p]
+
+
 def _retrieve(question: str, history: list[Turn], repo_id: str, scope: str | None) -> list[dict]:
     """Embed → vector search → rerank. Returns top chunks (possibly empty)."""
-    adapter, _ = get_embed_adapter()
-    retrieval_query = _build_retrieval_query(question, history)
-    query_embedding = adapter.embed(retrieval_query)
-
     collection = get_collection(repo_id)
     count = collection.count()
     if count == 0:
         return []
+    query_embedding = embed_query(collection, _build_retrieval_query(question, history))
 
     search_kwargs = {
         "query_embeddings": [query_embedding],
@@ -171,7 +178,11 @@ def _retrieve(question: str, history: list[Turn], repo_id: str, scope: str | Non
         "include": ["documents", "metadatas", "distances"],
     }
     if scope:
-        search_kwargs["where"] = {"file_path": {"$contains": scope}}
+        # Chroma cannot match part of a metadata value, so list the matching files.
+        paths = _files_in_scope(repo_id, scope)
+        if not paths:
+            return []
+        search_kwargs["where"] = {"file_path": {"$in": paths}}
 
     results = collection.query(**search_kwargs)
     docs = results["documents"][0]

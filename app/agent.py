@@ -13,6 +13,7 @@ import logging
 import os
 import re
 import threading
+import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from typing import Any, Callable
 
 log = logging.getLogger("agent")
 
+import regex
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
@@ -29,9 +31,9 @@ from db import collection_exists, get_collection
 from files import build_file_tree, reconstruct_file
 from llm import (
     Turn,
+    embed_query,
     extract_citations,
     get_agent_llm,
-    get_embed_adapter,
     get_llm,
     get_smalltalk_llm,
     iter_deltas,
@@ -80,6 +82,9 @@ _NUDGE_USE_TOOLS_MESSAGE = (
 MAX_ITERATIONS = 5
 MAX_PARALLEL_TOOLS = 8
 OUTPUT_CAP_CHARS = 3000
+GREP_LINE_TIMEOUT_SECONDS = 1.0
+GREP_TOTAL_TIMEOUT_SECONDS = 20.0
+TOOL_CACHE_MAX_ENTRIES = 512
 
 _cache_lock = threading.Lock()
 
@@ -94,12 +99,20 @@ def _files_json_mtime(repo_id: str) -> float:
 
 _path_index_cache: dict[tuple[str, float], frozenset[str]] = {}
 _path_index_lock = threading.Lock()
-_CIT_LINE_BRACKET_RE = re.compile(r"\[([^\[\]]+):(\d+)\]")
+_CIT_LINE_BRACKET_RE = re.compile(r"\[([^\[\]]+):(\d+)(?:-\d+)?\]")
+
+
+def _clean_path(path: str) -> str:
+    """Repo-relative form of a path the model wrote. Keeps leading dots in names like .github."""
+    p = path.strip()
+    while p.startswith("./"):
+        p = p[2:]
+    return p.lstrip("/")
 
 
 def _indexed_path_aliases(path: str) -> set[str]:
     p = path.strip()
-    out = {p, p.lstrip("./")}
+    out = {p, _clean_path(p)}
     nop = os.path.normpath(p).replace("\\", "/")
     out.add(nop)
     out.discard("")
@@ -134,7 +147,7 @@ def _citation_path_is_indexed(path_ref: str, indexed: frozenset[str]) -> bool:
 
 
 def _sanitize_bracket_citations(answer: str, repo_id: str) -> str:
-    """Strip [path:line] citations that reference paths not in deps/*_files.json."""
+    """Strip [path:line] and [path:start-end] citations that reference paths not in deps/*_files.json."""
     indexed = _indexed_path_set(repo_id)
     if not indexed:
         return answer
@@ -223,6 +236,8 @@ def _run_tool_cached(repo_id: str, name: str, args: dict[str, Any], tools: list[
 
     if name in _CACHEABLE_TOOLS and not result.startswith("ERROR"):
         with _cache_lock:
+            while len(_tool_cache) >= TOOL_CACHE_MAX_ENTRIES:
+                _tool_cache.pop(next(iter(_tool_cache)))
             _tool_cache[key] = result
 
     return result
@@ -257,13 +272,11 @@ def _run_tools_parallel(
 
 def _retrieve_fast(query: str, repo_id: str, k: int = 5) -> list[dict]:
     """Vector search only — no reranker. ~10x faster than _retrieve."""
-    adapter, _ = get_embed_adapter()
-    query_embedding = adapter.embed(query)
-
     collection = get_collection(repo_id)
     count = collection.count()
     if count == 0:
         return []
+    query_embedding = embed_query(collection, query)
 
     results = collection.query(
         query_embeddings=[query_embedding],
@@ -292,7 +305,7 @@ def _tool_semantic_search(repo_id: str, query: str, k: int = 5) -> str:
 
 
 def _tool_read_file(repo_id: str, path: str, start_line: int = 1, end_line: int | None = None) -> str:
-    path = path.strip().lstrip("./")
+    path = _clean_path(path)
     result = reconstruct_file(repo_id, path)
     if result is None:
         return f"ERROR: file not found: {path}"
@@ -301,12 +314,13 @@ def _tool_read_file(repo_id: str, path: str, start_line: int = 1, end_line: int 
     el = end_line if end_line else len(lines)
     selected = lines[sl:el]
     numbered = [f"{sl + i + 1:>4}| {line}" for i, line in enumerate(selected)]
-    return _cap("\n".join(numbered))
+    note = f"(note: {result['notice']})\n" if result.get("notice") else ""
+    return _cap(note + "\n".join(numbered))
 
 
 def _normalize_dir(directory: str) -> str:
     """Sanitize directory arguments the model may pass."""
-    d = directory.strip().strip("/").strip()
+    d = _clean_path(directory).strip("/").strip()
     if d in (".", "./", "", "root", "/"):
         return ""
     return d
@@ -348,29 +362,39 @@ def _tool_grep(repo_id: str, pattern: str, path_glob: str | None = None) -> str:
     metas = results.get("metadatas") or []
 
     try:
-        regex = re.compile(pattern, re.IGNORECASE)
-    except re.error as e:
+        line_re = regex.compile(pattern, regex.IGNORECASE)
+        glob_re = regex.compile(_glob_to_regex(path_glob)) if path_glob else None
+    except regex.error as e:
         return f"ERROR: invalid regex: {e}"
 
-    glob_regex = re.compile(_glob_to_regex(path_glob)) if path_glob else None
+    # Both patterns come from the model, and some take practically forever.
+    deadline = time.monotonic() + GREP_TOTAL_TIMEOUT_SECONDS
+
+    def found(compiled, text: str) -> bool:
+        return compiled.search(text, timeout=GREP_LINE_TIMEOUT_SECONDS) is not None
 
     seen: set[tuple[str, int]] = set()
     matches: list[str] = []
-    for doc, meta in zip(docs, metas):
-        fp = meta.get("file_path", "")
-        if glob_regex and not glob_regex.search(fp):
-            continue
-        start = int(meta.get("start_line", 1))
-        for offset, line in enumerate(doc.splitlines()):
-            if regex.search(line):
-                abs_line = start + offset
-                key = (fp, abs_line)
-                if key in seen:
-                    continue
-                seen.add(key)
-                matches.append(f"{fp}:{abs_line}: {line.strip()}")
-                if len(matches) >= 30:
-                    return _cap("\n".join(matches) + "\n… [truncated]")
+    try:
+        for doc, meta in zip(docs, metas):
+            if time.monotonic() > deadline:
+                raise TimeoutError
+            fp = meta.get("file_path", "")
+            if glob_re and not found(glob_re, fp):
+                continue
+            start = int(meta.get("start_line", 1))
+            for offset, line in enumerate(doc.splitlines()):
+                if found(line_re, line):
+                    abs_line = start + offset
+                    key = (fp, abs_line)
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    matches.append(f"{fp}:{abs_line}: {line.strip()}")
+                    if len(matches) >= 30:
+                        return _cap("\n".join(matches) + "\n… [truncated]")
+    except TimeoutError:
+        return "ERROR: search took too long, use a simpler pattern or a path_glob"
 
     return _cap("\n".join(matches)) if matches else "(no matches)"
 
@@ -382,7 +406,7 @@ def _tool_find_references(repo_id: str, file_path: str) -> str:
     with open(dep_path, "r", encoding="utf-8") as f:
         graph: dict[str, list[str]] = json.load(f)
 
-    fp = file_path.strip().lstrip("./")
+    fp = _clean_path(file_path)
     if fp not in graph:
         return f"(file '{fp}' not found in dependency graph)"
 
@@ -711,16 +735,6 @@ def _parse_llm_output(text: str) -> ParsedOutput:
 # Tool dispatcher
 # ---------------------------------------------------------------------------
 
-def _run_tool(name: str, args: dict[str, Any], tools: list[ToolDef]) -> str:
-    tool = next((t for t in tools if t.name == name), None)
-    if tool is None:
-        return f"ERROR: unknown tool '{name}'"
-    try:
-        return tool.fn(**args)
-    except Exception as e:
-        return f"ERROR: {e}"
-
-
 def _tool_label(name: str, args: dict[str, Any]) -> str:
     if name == "semantic_search":
         q = args.get("query", "")[:40]
@@ -922,7 +936,6 @@ def _stream_final_answer(messages, llm, tool_trace, repo_id: str):
 class AgentRequest(BaseModel):
     repo_id: RepoId
     question: str
-    scope: str | None = None
     history: list[Turn] = []
 
 
@@ -1123,7 +1136,6 @@ def _agent_loop(
     question: str,
     history: list[Turn],
     repo_id: str,
-    scope: str | None,
 ):
     """Generator yielding NDJSON events as the agent explores and answers."""
 
@@ -1376,16 +1388,20 @@ def _render_messages(messages: list[dict[str, str]]) -> str:
 _STREAM_MEDIA_TYPE = "application/x-ndjson"
 
 
+def _agent_events(question: str, history: list[Turn], repo_id: str):
+    """Run the agent loop, ending the stream with an error event if it breaks."""
+    try:
+        yield from _agent_loop(question, history, repo_id)
+    except Exception as e:
+        log.exception("[agent] run failed")
+        yield ndjson_event({"type": "error", "message": f"Agent failed: {getattr(e, 'detail', None) or e}"})
+
+
 @router.post("/agent")
 async def agent_query(request: AgentRequest):
     if not collection_exists(request.repo_id):
         raise HTTPException(status_code=404, detail="Repo not indexed")
     return StreamingResponse(
-        _agent_loop(
-            request.question,
-            request.history,
-            request.repo_id,
-            request.scope,
-        ),
+        _agent_events(request.question, request.history, request.repo_id),
         media_type=_STREAM_MEDIA_TYPE,
     )
