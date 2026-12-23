@@ -1,3 +1,5 @@
+# requirements.lock pins everything these packages pull in
+-c requirements.lock
 fastapi==0.115.0
 uvicorn[standard]==0.30.6
 llama-index-core==0.12.52.post1
