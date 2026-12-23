@@ -394,7 +394,9 @@ def _tool_grep(repo_id: str, pattern: str, path_glob: str | None = None) -> str:
                     if len(matches) >= 30:
                         return _cap("\n".join(matches) + "\n… [truncated]")
     except TimeoutError:
-        return "ERROR: search took too long, use a simpler pattern or a path_glob"
+        if not matches:
+            return "ERROR: search took too long, use a simpler pattern or a path_glob"
+        return _cap("\n".join(matches)) + "\n… [search took too long and stopped early]"
 
     return _cap("\n".join(matches)) if matches else "(no matches)"
 

@@ -179,11 +179,11 @@ class _ComponentMap:
 
 
 class _OnboardingAgent:
-    def __init__(self, repo_id: str, concurrency: int = _CONCURRENCY):
+    def __init__(self, repo_id: str, version: int, concurrency: int = _CONCURRENCY):
         self._llm = get_llm("system_diagram")
         self._sem = asyncio.Semaphore(concurrency)
         self._repo_id = repo_id
-        self._version = generated_version(repo_id, "onboarding")
+        self._version = version  # generated_version from before the index was read
 
     def _write(self, path: Path, content: str) -> None:
         """Write one artifact atomically, so a reader sees the old file or the
@@ -1115,13 +1115,14 @@ def run_cheap_sync(repo_id: str) -> bool:
     if not collection_exists(repo_id):
         return False
     try:
+        version = generated_version(repo_id, "onboarding")
         sampled = _sample_chunks_for_system(repo_id)
         if not sampled:
             return False
         chunks = [_Chunk.from_chroma(item) for item in sampled]
         out_dir = _onboarding_dir(repo_id)
 
-        agent = _OnboardingAgent(repo_id)
+        agent = _OnboardingAgent(repo_id, version)
         asyncio.run(agent.run_cheap(chunks, out_dir, repo_id))
         return True
     except Exception as e:
@@ -1133,10 +1134,11 @@ def schedule_rag_background(repo_id: str) -> None:
     """Fire-and-forget background RAG enrichment. Never raises to caller."""
     def _runner():
         try:
+            version = generated_version(repo_id, "onboarding")
             out_dir = _onboarding_dir(repo_id)
             if not (out_dir / "component_map.json").exists():
                 return
-            agent = _OnboardingAgent(repo_id)
+            agent = _OnboardingAgent(repo_id, version)
             asyncio.run(agent.run_rag(out_dir, repo_id))
         except Exception as e:
             print(f"[onboarding] RAG pass failed for {repo_id}: {e!r}")
@@ -1154,6 +1156,7 @@ def post_onboarding(repo_id: RepoId):
     if not collection_exists(repo_id):
         raise HTTPException(status_code=404, detail="Repo not indexed")
 
+    version = generated_version(repo_id, "onboarding")
     sampled = _sample_chunks_for_system(repo_id)
     if not sampled:
         raise HTTPException(status_code=400, detail="No chunks available for this repo")
@@ -1162,7 +1165,7 @@ def post_onboarding(repo_id: RepoId):
     out_dir = _onboarding_dir(repo_id)
 
     async def _run() -> None:
-        agent = _OnboardingAgent(repo_id)
+        agent = _OnboardingAgent(repo_id, version)
         await agent.run_cheap(chunks, out_dir, repo_id)
         # On manual regen, run RAG inline so the user gets the rich version
         # back in the response — same contract as the original endpoint.

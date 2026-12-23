@@ -14,7 +14,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 
-from constants import RepoId
+from constants import DATA_EXTENSIONS, RepoId
 from db import collection_exists, get_collection
 
 router = APIRouter()
@@ -33,8 +33,8 @@ def list_files(repo_id: RepoId):
         return {"repo_id": repo_id, "files": json.load(f)}
 
 
-# Longer files are cut here so one huge data file cannot freeze the viewer.
-MAX_SOURCE_CHARS = 500_000
+# Data files are cut here for the viewer, so a huge one cannot freeze the page.
+MAX_VIEWER_DATA_CHARS = 500_000
 
 
 def save_sources(db_path: str, files: list[dict]) -> None:
@@ -42,19 +42,12 @@ def save_sources(db_path: str, files: list[dict]) -> None:
     if os.path.exists(db_path):
         os.remove(db_path)
     with closing(sqlite3.connect(db_path)) as con, con:
-        con.execute("CREATE TABLE source (path TEXT PRIMARY KEY, language TEXT, content TEXT, truncated INTEGER)")
+        con.execute("CREATE TABLE source (path TEXT PRIMARY KEY, language TEXT, content TEXT)")
         for f in files:
             try:
                 with open(f["path"], "r", encoding="utf-8", errors="ignore") as fh:
-                    content = fh.read(MAX_SOURCE_CHARS + 1)
-                truncated = len(content) > MAX_SOURCE_CHARS
-                if truncated:
-                    content = content[:MAX_SOURCE_CHARS]
-                    content = content[:content.rfind("\n") + 1] or content
-                con.execute(
-                    "INSERT INTO source VALUES (?, ?, ?, ?)",
-                    (f["rel_path"], f["language"], content, truncated),
-                )
+                    content = fh.read()
+                con.execute("INSERT INTO source VALUES (?, ?, ?)", (f["rel_path"], f["language"], content))
             except (OSError, UnicodeEncodeError) as e:
                 print(f"Warning: source not saved for {f['rel_path']!r}: {e}")
 
@@ -64,18 +57,16 @@ def _read_source(repo_id: str, path: str) -> dict | None:
     if not os.path.exists(db_path):
         return None
     with closing(sqlite3.connect(f"{Path(db_path).as_uri()}?mode=ro", uri=True)) as con:
-        row = con.execute(
-            "SELECT language, content, truncated FROM source WHERE path = ?", (path,)
-        ).fetchone()
+        row = con.execute("SELECT language, content FROM source WHERE path = ?", (path,)).fetchone()
     if row is None:
         return None
-    language, content, truncated = row
+    language, content = row
     return {
         "file_path": path,
         "language": language,
         "content": content,
         "line_count": len(content.splitlines()),
-        "notice": "Only the start of this large file is shown." if truncated else None,
+        "notice": None,
     }
 
 
@@ -134,6 +125,10 @@ def get_file_content(repo_id: RepoId, path: str):
     result = reconstruct_file(repo_id, path)
     if result is None:
         raise HTTPException(status_code=404, detail="File not found")
+    if Path(path).suffix.lower() in DATA_EXTENSIONS and len(result["content"]) > MAX_VIEWER_DATA_CHARS:
+        head = result["content"][:MAX_VIEWER_DATA_CHARS]
+        result["content"] = head[:head.rfind("\n") + 1] or head
+        result["notice"] = "Only the start of this large file is shown."
     return {k: result[k] for k in ("file_path", "language", "content", "notice")}
 
 

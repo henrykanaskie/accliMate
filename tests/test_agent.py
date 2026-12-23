@@ -17,7 +17,7 @@ class Tools(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.repo = index("a/one", {
-            ".github/ci.yml": "on: push\n", "src/a.py": "x = 1\n", "slow.txt": "a" * 60 + "!\n"})
+            ".github/ci.yml": "on: push\n", "src/a.py": "x = 1\n", "slow.txt": "found it\n" + "a" * 60 + "!\n"})
         cls.other = index("a/two", {"BETA.py": "y = 2\n"})
 
     def run_tool(self, repo, name, **args):
@@ -47,8 +47,10 @@ class Tools(unittest.TestCase):
         start = time.monotonic()
         with mock.patch.object(agent, "GREP_LINE_TIMEOUT_SECONDS", 0.2):
             result = self.run_tool(self.repo, "grep", pattern=r"(a|aa)+$")
+            self.assertIn("ERROR: search took too long", result)
+            partial = self.run_tool(self.repo, "grep", pattern=r"found it|(a|aa)+$")
         self.assertLess(time.monotonic() - start, 5)
-        self.assertIn("search took too long", result)
+        self.assertIn("slow.txt:1: found it", partial)
 
 
 class Answers(unittest.TestCase):

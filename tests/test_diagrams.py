@@ -126,11 +126,16 @@ class Onboarding(unittest.TestCase):
 
     def test_outdated_docs_are_not_written(self):
         repo = index("o/outdated", FILES)
-        with mock.patch.object(onboarding, "get_llm", lambda role: None):
-            writer = onboarding._OnboardingAgent(repo)
-        projects.purge_generated(repo, "onboarding")
-        with self.assertRaises(RuntimeError):
-            writer._write(onboarding._onboarding_dir(repo) / "architecture.md", "old")
+        real = onboarding._sample_chunks_for_system
+
+        def sample_then_reindex(repo_id):
+            chunks = real(repo_id)
+            projects.purge_generated(repo_id, "onboarding")
+            return chunks
+
+        with mock.patch.object(onboarding, "get_llm", lambda role: FakeLLM(lambda p: self.MAP)), \
+                mock.patch.object(onboarding, "_sample_chunks_for_system", sample_then_reindex):
+            self.assertEqual(client.post(f"/onboarding/{repo}").status_code, 502)
         self.assertFalse(onboarding._onboarding_dir(repo).exists())
 
 

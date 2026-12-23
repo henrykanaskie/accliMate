@@ -1406,6 +1406,11 @@
     @keyframes sys-spin { to { transform: rotate(360deg); } }
     #system-overlay.error .spin { display: none; }
     #system-overlay.error { color: var(--red); text-align: center; padding: 20px; }
+    .overlay-back-btn {
+      margin-top: 14px; padding: 6px 14px; cursor: pointer;
+      font: inherit; font-size: 12px; color: var(--text-2);
+      background: transparent; border: 1px solid var(--border); border-radius: 4px;
+    }
     #system-overlay pre {
       max-width: 80%; max-height: 180px; overflow: auto;
       background: rgba(0,0,0,.25); color: var(--text-2);
@@ -3910,6 +3915,14 @@ async function openSystemZoomPanel(componentId) {
       pre.textContent = raw;
       txt.appendChild(pre);
     }
+    if (isError && _sysData) {
+      // The diagram is still there underneath, so let the user get back to it.
+      const back = document.createElement("button");
+      back.className = "overlay-back-btn";
+      back.textContent = "Back to diagram";
+      back.addEventListener("click", hideOverlay);
+      txt.appendChild(back);
+    }
     if (isError) _resetSysProgressFeed();
   }
 
@@ -4569,6 +4582,14 @@ async function openSystemZoomPanel(componentId) {
       const pre = document.createElement("pre");
       pre.textContent = raw;
       txt.appendChild(pre);
+    }
+    if (isError && _flowData) {
+      // The diagram is still there underneath, so let the user get back to it.
+      const back = document.createElement("button");
+      back.className = "overlay-back-btn";
+      back.textContent = "Back to diagram";
+      back.addEventListener("click", hideOverlay);
+      txt.appendChild(back);
     }
     // Errors stop the live feed; reset to clean state. Successful loads
     // hide the overlay entirely so we leave the feed alone here.

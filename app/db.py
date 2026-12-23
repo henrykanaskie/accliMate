@@ -2,10 +2,14 @@ import time
 from threading import RLock
 
 import chromadb
+from chromadb.config import Settings
 from fastapi import HTTPException
 
 # Persistent client — data survives restarts
-_client = chromadb.PersistentClient(path="./chroma_data")
+_client = chromadb.PersistentClient(
+    path="./chroma_data",
+    settings=Settings(chroma_product_telemetry_impl="no_telemetry.NoTelemetry"),
+)
 
 
 def get_client() -> chromadb.Client:

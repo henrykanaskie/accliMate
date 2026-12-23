@@ -58,10 +58,12 @@ class Pipeline(unittest.TestCase):
         self.assertEqual(client.get(f"/file/{repo}?path=missing.py").status_code, 404)
 
     def test_partial_content_says_so(self):
-        with mock.patch.object(files, "MAX_SOURCE_CHARS", 30):
-            repo = index("t/partial", {"a.py": PY})
-        self.assertEqual(text_of(repo, "a.py")["content"], "import os\n\n\ndef hello():\n")
-        self.assertIn("start of this large file", text_of(repo, "a.py")["notice"])
+        repo = index("t/partial", {"a.py": PY, "a.csv": "a,b\n1,2\n3,4\n"})
+        with mock.patch.object(files, "MAX_VIEWER_DATA_CHARS", 9):
+            self.assertEqual(text_of(repo, "a.csv")["content"], "a,b\n1,2\n")
+            self.assertIn("start of this large file", text_of(repo, "a.csv")["notice"])
+            self.assertEqual(text_of(repo, "a.py")["content"], PY)
+        self.assertIn("3,4", files.reconstruct_file(repo, "a.csv")["content"])
         os.remove(f"deps/{repo}_source.db")  # as for a repo indexed by an older version
         self.assertIn("Re-index", text_of(repo, "a.py")["notice"])
 
