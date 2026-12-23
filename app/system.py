@@ -1835,7 +1835,7 @@ def get_subsystem(repo_id: RepoId, subsystem_id: str, background_tasks: Backgrou
       202 + {status:running} — fan-out is producing this subsystem; client should poll
       202 + {status:running} — first request after a server restart self-triggers
                                 generation in the background
-      502 + {status:error}   — last attempt errored; client can show the message,
+      502 + {status:error}   : last attempt errored; client can show the message,
                                 and the request after that tries again
 
     Always require the top-level overview to exist first (it's the source of

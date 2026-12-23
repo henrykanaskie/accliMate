@@ -52,7 +52,7 @@ from projects import delete_derived_files, purge_generated, upsert_project
 
 
 def _force_remove_readonly(func, path, _exc_info):
-    """rmtree onerror handler — restores owner access and retries.
+    """rmtree onerror handler: restores owner access and retries.
 
     Required on Windows where git marks files inside .git/objects/pack/ as
     read-only, causing PermissionError on shutil.rmtree. Harmless on POSIX.
