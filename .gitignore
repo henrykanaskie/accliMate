@@ -11,3 +11,6 @@ clones/
 app/clones/
 app/deps/*.json
 .claude
+
+app/deps/*_onboarding/
+app/deps/*_subsystems/

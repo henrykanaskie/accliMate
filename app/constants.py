@@ -2,6 +2,16 @@
 from __future__ import annotations
 
 import hashlib
+import os
+import re
+from typing import Annotated
+
+from pydantic import StringConstraints
+
+# repo ids are always md5 hex digests. Anything else in a route or request body
+# is rejected before it can reach a filesystem path or a collection name.
+_REPO_ID_PATTERN = r"^[0-9a-f]{32}$"
+RepoId = Annotated[str, StringConstraints(pattern=_REPO_ID_PATTERN)]
 
 INCLUDE_EXTENSIONS = {
     # Code
@@ -122,4 +132,11 @@ def files_list_path(repo_id: str) -> str:
 
 
 def clone_dir(repo_id: str) -> str:
-    return f"clones/{repo_id}"
+    """Clone path for a repo. Raises ValueError rather than return a path that
+    is not a direct child of clones/, because callers rmtree the result."""
+    path = f"clones/{repo_id}"
+    if not re.fullmatch(r"[0-9a-f]{32}", repo_id) or (
+        os.path.dirname(os.path.realpath(path)) != os.path.realpath("clones")
+    ):
+        raise ValueError(f"Unsafe repo_id: {repo_id!r}")
+    return path

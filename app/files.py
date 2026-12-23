@@ -11,13 +11,14 @@ from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
 
-from db import collection_exists, get_or_create_collection
+from constants import RepoId
+from db import collection_exists, get_collection
 
 router = APIRouter()
 
 
 @router.get("/files/{repo_id}")
-def list_files(repo_id: str):
+def list_files(repo_id: RepoId):
     if not collection_exists(repo_id):
         raise HTTPException(status_code=404, detail="Repo not indexed")
 
@@ -34,7 +35,7 @@ def reconstruct_file(repo_id: str, path: str) -> dict | None:
 
     Returns {file_path, language, content, line_count} or None if not found.
     """
-    collection = get_or_create_collection(repo_id)
+    collection = get_collection(repo_id)
     results = collection.get(
         where={"file_path": path},
         limit=10000,
@@ -68,7 +69,7 @@ def reconstruct_file(repo_id: str, path: str) -> dict | None:
 
 
 @router.get("/file/{repo_id}")
-def get_file_content(repo_id: str, path: str):
+def get_file_content(repo_id: RepoId, path: str):
     """Reconstruct file content from sorted Chroma chunks.
 
     `path` is a query parameter, e.g. /file/{repo_id}?path=auth/login.py
@@ -142,7 +143,7 @@ def build_file_tree(all_files: list[str]) -> dict:
 
 
 @router.get("/architecture/{repo_id}")
-def get_architecture(repo_id: str):
+def get_architecture(repo_id: RepoId):
     """
     Return the physical folder/file tree of the repo.
     Edges represent containment: a folder contains files and subfolders.

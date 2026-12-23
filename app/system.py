@@ -30,8 +30,11 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
-from db import collection_exists, get_or_create_collection
+from constants import RepoId
+from db import collection_exists, get_collection
 from llm import get_llm, iter_deltas
+from progress import is_cancelled
+from projects import delete_derived_files
 
 router = APIRouter()
 
@@ -202,7 +205,11 @@ def _subsystem_dir(repo_id: str) -> Path:
 
 
 def _subsystem_path(repo_id: str, subsystem_id: str) -> Path:
-    return _subsystem_dir(repo_id) / f"{subsystem_id}.json"
+    # Subsystem ids come from model output, so never let one act as a path.
+    name = re.sub(r"[^A-Za-z0-9_-]", "_", subsystem_id)
+    if name != subsystem_id:
+        name += "_" + hashlib.md5(subsystem_id.encode()).hexdigest()[:8]
+    return _subsystem_dir(repo_id) / f"{name}.json"
 
 
 def _set_subsystem_job(repo_id: str, subsystem_id: str, **kwargs) -> None:
@@ -311,7 +318,7 @@ def _sample_chunks_for_system(
     if profile is None:
         profile = _size_profile_for_repo(repo_id)
 
-    collection = get_or_create_collection(repo_id)
+    collection = get_collection(repo_id)
     results = collection.get(
         limit=profile.chroma_fetch_limit,
         include=["documents", "metadatas"],
@@ -1262,7 +1269,7 @@ def _sample_for_overview(repo_id: str, profile: _SizeProfile) -> list[dict]:
     which is what let it confabulate Discord/WhatsApp/training-recipe
     subsystems on an agent CLI.
     """
-    collection = get_or_create_collection(repo_id)
+    collection = get_collection(repo_id)
     results = collection.get(
         limit=profile.chroma_fetch_limit,
         include=["documents", "metadatas"],
@@ -1595,7 +1602,7 @@ def _sample_chunks_for_subsystem(repo_id: str, files_subset: list[str]) -> list[
     if not files_subset:
         return []
     files_set = set(files_subset)
-    collection = get_or_create_collection(repo_id)
+    collection = get_collection(repo_id)
     results = collection.get(limit=8000, include=["documents", "metadatas"])
     docs = results.get("documents") or []
     metas = results.get("metadatas") or []
@@ -1856,6 +1863,8 @@ def _run_subsystem_fanout(
         f"All {len(todo)} subsystem details ready",
         total=len(todo),
     )
+    if is_cancelled(repo_id):  # deleted while this was running
+        delete_derived_files(repo_id)
 
 
 def _augment_overview_with_subsystem_status(overview: dict, repo_id: str) -> dict:
@@ -2229,7 +2238,7 @@ def _generate_system_flow_doc(repo_id: str) -> dict:
 
 
 @router.get("/system_flow/{repo_id}")
-def get_system_flow(repo_id: str):
+def get_system_flow(repo_id: RepoId):
     """Return the Flow tab's Mermaid view, rendered from the System overview.
 
     Synchronous because the rendering itself is deterministic and cheap. If
@@ -2246,7 +2255,7 @@ def get_system_flow(repo_id: str):
 
 
 @router.post("/system_flow/{repo_id}/regenerate")
-def regenerate_system_flow(repo_id: str):
+def regenerate_system_flow(repo_id: RepoId):
     """Force-rebuild the Flow tab.
 
     Since the Flow tab is now derived from the System overview, the only
@@ -2297,7 +2306,7 @@ def regenerate_system_flow(repo_id: str):
 
 
 @router.get("/system_flow/{repo_id}/events")
-def get_system_flow_events(repo_id: str, since: int = 0):
+def get_system_flow_events(repo_id: RepoId, since: int = 0):
     """Long-polling endpoint that drives the live "watch the diagram build"
     overlay. Returns every event whose seq is greater than `since` plus the
     current next_seq the client should send back next time. Cheap (in-memory
@@ -2319,7 +2328,7 @@ def get_system_flow_events(repo_id: str, since: int = 0):
 
 
 @router.get("/system_flow/{repo_id}/status")
-def get_system_flow_status(repo_id: str):
+def get_system_flow_status(repo_id: RepoId):
     """Poll endpoint kept for backward compatibility with the old client.
 
     Since the new Flow generator is synchronous, "status" basically equals
@@ -2335,7 +2344,7 @@ def get_system_flow_status(repo_id: str):
 
 
 @router.get("/system_flow/{repo_id}/subsystem/{subsystem_id}")
-def get_subsystem_flow(repo_id: str, subsystem_id: str):
+def get_subsystem_flow(repo_id: RepoId, subsystem_id: str):
     """Return the Mermaid view of one subsystem.
 
     Mirrors GET /system/{repo}/subsystem/{id} but renders Mermaid from the
@@ -2378,7 +2387,7 @@ def get_subsystem_flow(repo_id: str, subsystem_id: str):
 
 
 @router.get("/system/{repo_id}")
-def get_system(repo_id: str):
+def get_system(repo_id: RepoId):
     if not collection_exists(repo_id):
         raise HTTPException(status_code=404, detail="Repo not indexed")
 
@@ -2396,7 +2405,7 @@ def get_system(repo_id: str):
 
 
 @router.post("/system/{repo_id}/regenerate")
-def regenerate_system(repo_id: str):
+def regenerate_system(repo_id: RepoId):
     """Force-rebuild the system diagram, bypassing cache."""
     if not collection_exists(repo_id):
         raise HTTPException(status_code=404, detail="Repo not indexed")
@@ -2436,7 +2445,7 @@ def regenerate_system(repo_id: str):
 
 
 @router.get("/system/{repo_id}/subsystem/{subsystem_id}")
-def get_subsystem(repo_id: str, subsystem_id: str, background_tasks: BackgroundTasks):
+def get_subsystem(repo_id: RepoId, subsystem_id: str, background_tasks: BackgroundTasks):
     """Return one subsystem's mini-architecture.
 
     States:
@@ -2506,7 +2515,7 @@ def get_subsystem(repo_id: str, subsystem_id: str, background_tasks: BackgroundT
 
 
 @router.get("/system/{repo_id}/subsystems/status")
-def get_subsystems_status(repo_id: str):
+def get_subsystems_status(repo_id: RepoId):
     """Return one row per subsystem with its current generation status.
 
     Cheap polling endpoint — the frontend uses this to show per-card progress
@@ -2563,7 +2572,7 @@ def _retrieve_rag_chunks(repo_id: str, question: str, k: int = 5) -> list[dict]:
     adapter, _ = get_embed_adapter()
     query_embedding = adapter.embed(question)
 
-    collection = get_or_create_collection(repo_id)
+    collection = get_collection(repo_id)
     count = collection.count()
     if count == 0:
         return []
@@ -2668,7 +2677,7 @@ JSON:"""
 
 
 @router.post("/narrative/{repo_id}")
-def post_narrative(repo_id: str, request: NarrativeRequest):
+def post_narrative(repo_id: RepoId, request: NarrativeRequest):
     if not collection_exists(repo_id):
         raise HTTPException(status_code=404, detail="Repo not indexed")
 
@@ -2779,7 +2788,7 @@ def _chunks_for_component(repo_id: str, component: dict, fallback_query: str) ->
     Fallback: semantic retrieval using the fallback_query when the component
     has no files or returned no chunks (e.g. external services).
     """
-    collection = get_or_create_collection(repo_id)
+    collection = get_collection(repo_id)
     files = (component.get("files") or [])[:_ZOOM_FILES_CAP]
     out: list[dict] = []
 
@@ -2856,7 +2865,7 @@ JSON:"""
 
 
 @router.post("/zoom/{repo_id}")
-def post_zoom(repo_id: str, request: ZoomRequest):
+def post_zoom(repo_id: RepoId, request: ZoomRequest):
     if not collection_exists(repo_id):
         raise HTTPException(status_code=404, detail="Repo not indexed")
 
@@ -3034,7 +3043,7 @@ def _chunks_for_file(repo_id: str, file_path: str, cap: int) -> list[dict]:
     if not file_path:
         return []
     try:
-        collection = get_or_create_collection(repo_id)
+        collection = get_collection(repo_id)
         results = collection.get(
             where={"file_path": file_path},
             limit=cap,
@@ -3151,7 +3160,7 @@ JSON:"""
 
 
 @router.post("/trace_impact/{repo_id}")
-def post_trace_impact(repo_id: str, request: TraceImpactRequest):
+def post_trace_impact(repo_id: RepoId, request: TraceImpactRequest):
     if not collection_exists(repo_id):
         raise HTTPException(status_code=404, detail="Repo not indexed")
 

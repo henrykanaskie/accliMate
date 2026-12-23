@@ -4,13 +4,14 @@ import os
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
+from constants import RepoId
 from db import collection_exists
 
 router = APIRouter()
 
 
 class TraceRequest(BaseModel):
-    repo_id: str
+    repo_id: RepoId
     file_path: str
 
 

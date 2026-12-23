@@ -5,7 +5,8 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from sentence_transformers import CrossEncoder
 
-from db import collection_exists, get_or_create_collection
+from constants import RepoId
+from db import collection_exists, get_collection
 from llm import (
     Turn,
     extract_citations,
@@ -76,7 +77,7 @@ def _is_direct_answer_ok(question: str) -> bool:
 
 
 class QueryRequest(BaseModel):
-    repo_id: str
+    repo_id: RepoId
     question: str
     scope: str | None = None
     history: list[Turn] = []
@@ -159,7 +160,7 @@ def _retrieve(question: str, history: list[Turn], repo_id: str, scope: str | Non
     retrieval_query = _build_retrieval_query(question, history)
     query_embedding = adapter.embed(retrieval_query)
 
-    collection = get_or_create_collection(repo_id)
+    collection = get_collection(repo_id)
     count = collection.count()
     if count == 0:
         return []

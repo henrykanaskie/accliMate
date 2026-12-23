@@ -1,3 +1,4 @@
+import glob
 import json
 import os
 import shutil
@@ -6,8 +7,9 @@ from threading import Lock
 from urllib.parse import urlparse
 
 from fastapi import APIRouter
-from db import get_client
-from progress import INDEXING_PROGRESS, PROGRESS_LOCK, cancel_repo
+from constants import RepoId, clone_dir
+from db import drop_collection, get_client
+from progress import INDEXING_PROGRESS, PROGRESS_LOCK, cancel_repo, is_cancelled
 
 REGISTRY_PATH = "deps/projects.json"
 _LOCK = Lock()
@@ -34,6 +36,10 @@ def _write_atomic(data: list[dict]) -> None:
 
 def upsert_project(repo_id: str, repo_url: str, chunk_count: int) -> None:
     with _LOCK:
+        # Deleting cancels first and then takes this lock, so checking here means
+        # a run that is just finishing cannot list a deleted project again.
+        if is_cancelled(repo_id):
+            return
         entries = [e for e in _read() if e.get("repo_id") != repo_id]
         entries.insert(0, {
             "repo_id": repo_id,
@@ -107,25 +113,31 @@ def _project_display_name(entry: dict) -> str:
     return "Unlabeled indexed repo"
 
 
+def delete_derived_files(repo_id: str) -> None:
+    """Remove everything generated for a repo under deps/."""
+    clone_dir(repo_id)  # refuses anything that is not a plain repo id
+    for path in glob.glob(f"deps/{repo_id}_*"):
+        try:
+            shutil.rmtree(path) if os.path.isdir(path) else os.remove(path)
+        except OSError:
+            pass
+
+
 @router.delete("/projects/{repo_id}")
-def delete_project(repo_id: str):
+def delete_project(repo_id: RepoId):
+    clone_path = clone_dir(repo_id)
     cancel_repo(repo_id)
     with _LOCK:
         entries = [e for e in _read() if e.get("repo_id") != repo_id]
         _write_atomic(entries)
     # Remove Chroma collection and deps files if present
     try:
-        get_client().delete_collection(name=repo_id)
+        drop_collection(repo_id)
     except Exception:
         pass
-    for suffix in ("_files.json", "_deps.json", "_system.json"):
-        path = f"deps/{repo_id}{suffix}"
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+    delete_derived_files(repo_id)
     try:
-        shutil.rmtree(f"clones/{repo_id}")
+        shutil.rmtree(clone_path)
     except OSError:
         pass
     return {"status": "deleted", "repo_id": repo_id}

@@ -39,8 +39,11 @@ from pathlib import Path
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import PlainTextResponse
 
-from db import collection_exists, get_or_create_collection
+from constants import RepoId
+from db import collection_exists, get_collection
 from llm import get_llm
+from progress import is_cancelled
+from projects import delete_derived_files
 from system import _parse_json_from_llm, _sample_chunks_for_system
 
 router = APIRouter()
@@ -557,7 +560,7 @@ def _load_indexed_files(repo_id: str) -> set[str]:
 def _all_chunks_text_by_file(repo_id: str) -> dict[str, str]:
     """Concatenated chunk text per file_path. Used for cheap edge grep checks."""
     try:
-        col = get_or_create_collection(repo_id)
+        col = get_collection(repo_id)
         res = col.get(include=["documents", "metadatas"])
     except Exception:
         return {}
@@ -922,7 +925,7 @@ def _skeleton_mermaid_sequence(cm: _ComponentMap) -> str:
 def _retrieve_chunks_for_nodes(repo_id: str, cm: _ComponentMap) -> dict[str, list[dict]]:
     """For each node, fetch its chunks from Chroma. Empty list for externals."""
     try:
-        col = get_or_create_collection(repo_id)
+        col = get_collection(repo_id)
     except Exception:
         return {}
 
@@ -1144,6 +1147,8 @@ def schedule_rag_background(repo_id: str) -> None:
                 return
             agent = _OnboardingAgent()
             asyncio.run(agent.run_rag(out_dir, repo_id))
+            if is_cancelled(repo_id):  # deleted while this was running
+                delete_derived_files(repo_id)
         except Exception as e:
             print(f"[onboarding] RAG pass failed for {repo_id}: {e!r}")
 
@@ -1156,7 +1161,7 @@ def schedule_rag_background(repo_id: str) -> None:
 
 
 @router.post("/onboarding/{repo_id}")
-async def post_onboarding(repo_id: str):
+async def post_onboarding(repo_id: RepoId):
     if not collection_exists(repo_id):
         raise HTTPException(status_code=404, detail="Repo not indexed")
 
@@ -1191,7 +1196,7 @@ async def post_onboarding(repo_id: str):
 
 
 @router.get("/onboarding/{repo_id}")
-def get_onboarding(repo_id: str):
+def get_onboarding(repo_id: RepoId):
     if not collection_exists(repo_id):
         raise HTTPException(status_code=404, detail="Repo not indexed")
     out_dir = _onboarding_dir(repo_id)
@@ -1206,7 +1211,7 @@ def get_onboarding(repo_id: str):
 
 
 @router.get("/onboarding/{repo_id}/file/{filename:path}")
-def get_onboarding_file(repo_id: str, filename: str):
+def get_onboarding_file(repo_id: RepoId, filename: str):
     if filename not in _ARTIFACT_FILES:
         raise HTTPException(status_code=404, detail="Unknown artifact")
     out_dir = _onboarding_dir(repo_id)

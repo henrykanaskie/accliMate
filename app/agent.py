@@ -24,7 +24,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from db import collection_exists, get_or_create_collection
+from constants import RepoId
+from db import collection_exists, get_collection
 from files import build_file_tree, reconstruct_file
 from llm import (
     Turn,
@@ -191,15 +192,17 @@ _tool_cache: dict[str, str] = {}
 _CACHEABLE_TOOLS = {"directory_tree", "list_files", "read_file", "find_references", "semantic_search", "grep"}
 
 
-def _cache_key(name: str, args: dict[str, Any]) -> str:
-    raw = json.dumps({"name": name, **args}, sort_keys=True)
+def _cache_key(repo_id: str, name: str, args: dict[str, Any]) -> str:
+    # The file list is rewritten at the end of every index run, so its mtime
+    # retires entries from before a re-index.
+    raw = json.dumps([repo_id, _files_json_mtime(repo_id), name, args], sort_keys=True)
     return hashlib.md5(raw.encode()).hexdigest()
 
 
-def _run_tool_cached(name: str, args: dict[str, Any], tools: list[ToolDef]) -> str:
+def _run_tool_cached(repo_id: str, name: str, args: dict[str, Any], tools: list[ToolDef]) -> str:
     """Execute a tool, returning a cached result if available."""
     if name in _CACHEABLE_TOOLS:
-        key = _cache_key(name, args)
+        key = _cache_key(repo_id, name, args)
         with _cache_lock:
             cached = _tool_cache.get(key)
         if cached is not None:
@@ -218,14 +221,15 @@ def _run_tool_cached(name: str, args: dict[str, Any], tools: list[ToolDef]) -> s
 
     log.info("[tool] %s(%s) → %d chars, preview: %s", name, args, len(result), result[:120])
 
-    if name in _CACHEABLE_TOOLS:
+    if name in _CACHEABLE_TOOLS and not result.startswith("ERROR"):
         with _cache_lock:
-            _tool_cache[_cache_key(name, args)] = result
+            _tool_cache[key] = result
 
     return result
 
 
 def _run_tools_parallel(
+    repo_id: str,
     calls: list[tuple[str, dict[str, Any]]],
     tools: list[ToolDef],
 ) -> list[tuple[str, dict[str, Any], str]]:
@@ -235,13 +239,13 @@ def _run_tools_parallel(
         return []
     if len(calls) == 1:
         n, a = calls[0]
-        return [(n, a, _run_tool_cached(n, a, tools))]
+        return [(n, a, _run_tool_cached(repo_id, n, a, tools))]
 
     n_workers = min(MAX_PARALLEL_TOOLS, len(calls))
     pending: dict[Future[Any], int] = {}
     with ThreadPoolExecutor(max_workers=n_workers) as pool:
         for i, (name, args) in enumerate(calls):
-            fut = pool.submit(_run_tool_cached, name, args, tools)
+            fut = pool.submit(_run_tool_cached, repo_id, name, args, tools)
             pending[fut] = i
         idx_to_result: dict[int, str] = {}
         for fut in as_completed(pending):
@@ -256,7 +260,7 @@ def _retrieve_fast(query: str, repo_id: str, k: int = 5) -> list[dict]:
     adapter, _ = get_embed_adapter()
     query_embedding = adapter.embed(query)
 
-    collection = get_or_create_collection(repo_id)
+    collection = get_collection(repo_id)
     count = collection.count()
     if count == 0:
         return []
@@ -334,7 +338,7 @@ def _glob_to_regex(pattern: str) -> str:
 
 
 def _tool_grep(repo_id: str, pattern: str, path_glob: str | None = None) -> str:
-    collection = get_or_create_collection(repo_id)
+    collection = get_collection(repo_id)
 
     results = collection.get(
         limit=50000,
@@ -401,6 +405,8 @@ def _tool_find_references(repo_id: str, file_path: str) -> str:
         lines.append(f"{t}  (transitive)")
 
     if not lines:
+        if fp.endswith((".go", ".rs", ".java", ".cpp", ".cs")):
+            return f"(import tracing is not supported for {fp}; use grep instead)"
         return f"(no files import {fp})"
     if len(lines) > 20:
         lines = lines[:20]
@@ -914,7 +920,7 @@ def _stream_final_answer(messages, llm, tool_trace, repo_id: str):
 
 
 class AgentRequest(BaseModel):
-    repo_id: str
+    repo_id: RepoId
     question: str
     scope: str | None = None
     history: list[Turn] = []
@@ -1055,7 +1061,7 @@ def _format_agent_history(history: list[Turn]) -> str:
     return "\n".join(lines)
 
 
-def _force_bootstrap(tools, tool_trace, messages, question):
+def _force_bootstrap(repo_id, tools, tool_trace, messages, question):
     """Force-call directory_tree + README + entry point when the model refuses tools.
 
     Provides enough context for the model to give a substantive answer about
@@ -1078,7 +1084,7 @@ def _force_bootstrap(tools, tool_trace, messages, question):
     for idx, (name, args) in enumerate(bootstrap_calls):
         yield ndjson_event({"type": "tool_call", "name": name, "args": args, "idx": idx})
 
-    trio_results = _run_tools_parallel(bootstrap_calls, tools)
+    trio_results = _run_tools_parallel(repo_id, bootstrap_calls, tools)
 
     compact_parts: list[str] = []
     obs_parts: list[str] = []
@@ -1236,7 +1242,7 @@ def _agent_loop(
                     "idx": idx,
                 })
 
-            trio_results = _run_tools_parallel(calls, tools)
+            trio_results = _run_tools_parallel(repo_id, calls, tools)
             obs_parts_user: list[str] = []
             for idx, (name, args, observation) in enumerate(trio_results):
                 truncated_result = observation[:500]
@@ -1272,7 +1278,7 @@ def _agent_loop(
                     messages.append({"role": "assistant", "content": response_text})
                     messages.append({"role": "user", "content": _NUDGE_USE_TOOLS_MESSAGE})
                     continue
-                yield from _force_bootstrap(tools, tool_trace, messages, question)
+                yield from _force_bootstrap(repo_id, tools, tool_trace, messages, question)
                 continue
 
             read_files = {t["args"].get("path") for t in tool_trace if t["name"] == "read_file" and t["args"].get("path")}
@@ -1334,7 +1340,7 @@ def _agent_loop(
                 messages.append({"role": "assistant", "content": response_text})
                 messages.append({"role": "user", "content": _NUDGE_USE_TOOLS_MESSAGE})
                 continue
-            yield from _force_bootstrap(tools, tool_trace, messages, question)
+            yield from _force_bootstrap(repo_id, tools, tool_trace, messages, question)
             continue
 
         # Tools were used but model forgot tags — fall through to streaming answer

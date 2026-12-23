@@ -10,20 +10,28 @@ _APP_DIR = Path(__file__).resolve().parent
 os.chdir(_APP_DIR)
 load_dotenv(_APP_DIR / ".env")
 
+from request_guard import RequestGuard
+
 app = FastAPI(title="AccliMate")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["http://localhost:8000", "http://127.0.0.1:8000"],
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Added last so it runs first, on every route including the static files.
+app.add_middleware(RequestGuard)
 
 
 @app.get("/health")
 def health():
     return {"status": "ok"}
 
+
+# Finish or undo an index swap that a crash interrupted
+from db import recover_swaps
+recover_swaps()
 
 # Import and include routers once each module is implemented
 from ingest import router as ingest_router
@@ -58,6 +66,6 @@ if __name__ == "__main__":
     # touches thousands of files and restarts the server mid-request.
     uvicorn.run(
         "main:app",
-        host="0.0.0.0",
+        host="127.0.0.1",
         port=8000,
     )

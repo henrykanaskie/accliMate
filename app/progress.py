@@ -15,6 +15,9 @@ class ProgressInfo(BaseModel):
 
 INDEXING_PROGRESS: dict[str, ProgressInfo] = {}
 INDEXING_CANCELLED: set[str] = set()
+# Repos whose pipeline has been queued and has not exited yet. Outlives a cancel,
+# which only asks the pipeline to stop at its next checkpoint.
+ACTIVE_RUNS: set[str] = set()
 PROGRESS_LOCK = Lock()
 
 
@@ -45,12 +48,27 @@ def cancel_repo(repo_id: str) -> None:
         INDEXING_PROGRESS.pop(repo_id, None)
 
 
-def clear_cancelled(repo_id: str) -> None:
+def begin_run(repo_id: str) -> str:
+    """Atomically claim the repo for one pipeline run.
+
+    Returns "started", "running" if a live run already has it, or "stopping" if
+    a cancelled or finished run has not finished cleaning up.
+    """
     with PROGRESS_LOCK:
+        if repo_id in ACTIVE_RUNS:
+            cur = INDEXING_PROGRESS.get(repo_id)
+            if repo_id in INDEXING_CANCELLED or cur is None or cur.stage in ("done", "error", "cancelled"):
+                return "stopping"
+            return "running"
+        ACTIVE_RUNS.add(repo_id)
         INDEXING_CANCELLED.discard(repo_id)
-        cur = INDEXING_PROGRESS.get(repo_id)
-        if cur and cur.stage == "cancelled":
-            INDEXING_PROGRESS.pop(repo_id, None)
+        INDEXING_PROGRESS[repo_id] = ProgressInfo(message="Queued")
+        return "started"
+
+
+def end_run(repo_id: str) -> None:
+    with PROGRESS_LOCK:
+        ACTIVE_RUNS.discard(repo_id)
 
 
 def is_cancelled(repo_id: str) -> bool:

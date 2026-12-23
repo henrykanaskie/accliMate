@@ -5,8 +5,8 @@ Runs at ingestion time so /trace can be O(1) JSON lookup.
 from __future__ import annotations
 
 import ast
-import json
 import os
+import posixpath
 import re
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -16,9 +16,9 @@ _RESOLUTION_EXTS = (".py", ".js", ".ts", ".tsx", ".jsx")
 
 
 def build_dependency_graph(
-    files: list[dict], clone_path: str, repo_id: str, max_workers: int | None = None
+    files: list[dict], max_workers: int | None = None
 ) -> dict:
-    """Build reverse dependency graph and persist to deps/{repo_id}_deps.json.
+    """Build reverse dependency graph. The caller saves it with the finished index.
 
     Returns: { file_rel_path: [files_that_import_it] }
 
@@ -43,9 +43,6 @@ def build_dependency_graph(
             if target in reverse and src not in reverse[target]:
                 reverse[target].append(src)
 
-    os.makedirs("deps", exist_ok=True)
-    with open(f"deps/{repo_id}_deps.json", "w", encoding="utf-8") as fh:
-        json.dump(reverse, fh)
     return reverse
 
 
@@ -71,11 +68,16 @@ def _extract_imports(file_path: str, language: str) -> list[str]:
                 # level > 0 means relative import: "from . import x" or "from ..pkg import y"
                 if node.level and node.level > 0:
                     prefix = "." * node.level
-                    imports.append(prefix + (node.module or ""))
-                elif node.module:
-                    imports.append(node.module)
+                    module = prefix + (node.module or "")
+                else:
+                    module = node.module or ""
+                imports.append(module)
+                # Each imported name may itself be a submodule.
+                sep = "" if module.endswith(".") else "."
+                imports.extend(f"{module}{sep}{a.name}" for a in node.names if a.name != "*")
     elif language in _JS_LIKE:
         imports.extend(re.findall(r"""from\s+['"]([^'"]+)['"]""", content))
+        imports.extend(re.findall(r"""\bimport\s+['"]([^'"]+)['"]""", content))
         imports.extend(re.findall(r"""require\(\s*['"]([^'"]+)['"]\s*\)""", content))
         imports.extend(re.findall(r"""import\s*\(\s*['"]([^'"]+)['"]\s*\)""", content))
 
@@ -113,12 +115,11 @@ def _generate_candidates(imp: str, source_dir: Path) -> list[str]:
         remainder = imp[leading_dots:].lstrip("/")
 
         if "/" in imp or imp.startswith("./") or imp.startswith("../"):
-            # JS/TS style — leading dots are path components
-            base = source_dir
-            up = leading_dots - 1 if leading_dots >= 1 else 0
-            for _ in range(up):
-                base = base.parent
-            target = base / remainder if remainder else base
+            # JS/TS style: the import is a path relative to the source file
+            target = Path(posixpath.normpath(posixpath.join(source_dir.as_posix(), imp)))
+            candidates.append(target.as_posix())  # "./foo.js" names the file outright
+            if target.suffix in (".js", ".jsx"):  # TS sources import by compiled name
+                candidates.extend(_with_extensions(target.with_suffix("")))
         else:
             # Python style — each dot is one package level up; level=1 means same dir
             base = source_dir

@@ -345,12 +345,4 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("index-error").hidden = true;
 
   loadRecentProjects();
-
-  // Auto-trigger re-index if redirected with ?force=1&url=...
-  const _p = new URLSearchParams(location.search);
-  if (_p.get("force") === "1" && _p.get("url")) {
-    const urlInput = document.getElementById("repo-url");
-    urlInput.value = decodeURIComponent(_p.get("url"));
-    startIndexing(true);
-  }
 });

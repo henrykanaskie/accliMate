@@ -21,18 +21,26 @@ from constants import (
     INCLUDE_EXTENSIONS,
     LANGUAGE_MAP,
     MAX_DATA_SAMPLE_CHARS,
+    RepoId,
+    clone_dir,
 )
-from db import collection_exists, get_client, get_or_create_collection
+from db import (
+    collection_exists,
+    drop_collection,
+    get_collection,
+    get_or_create_collection,
+    swap_in,
+)
 from deps_builder import build_dependency_graph
 from progress import (
-    INDEXING_PROGRESS,
-    PROGRESS_LOCK,
-    clear_cancelled,
+    begin_run,
+    clear_progress,
+    end_run,
     get_progress,
     is_cancelled,
     set_progress,
 )
-from projects import upsert_project
+from projects import delete_derived_files, upsert_project
 
 
 def _force_remove_readonly(func, path, _exc_info):
@@ -77,7 +85,7 @@ def clone_repo(repo_url: str, repo_id: str) -> str:
     Returns the clone path. Raises HTTPException on failure.
     Always call cleanup_clone(repo_id) in a finally block after calling this.
     """
-    clone_path = f"clones/{repo_id}"
+    clone_path = clone_dir(repo_id)
     timeout = int(os.getenv("CLONE_TIMEOUT_SECONDS", "600"))
 
     if os.path.exists(clone_path):
@@ -85,11 +93,24 @@ def clone_repo(repo_url: str, repo_id: str) -> str:
 
     # GIT_TERMINAL_PROMPT=0 ensures private repos fail fast on auth instead of
     # blocking on a credential prompt until the timeout fires.
-    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"}
+    # Only public repos are supported, so git also gets none of the user's saved
+    # credentials: no config files (helpers, URL rewrites, auth headers), no
+    # askpass programs, and a HOME without a .netrc.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    env.update({
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_LFS_SKIP_SMUDGE": "1",
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_ASKPASS": "",
+        "SSH_ASKPASS": "",
+        "GIT_ALLOW_PROTOCOL": "https",
+        "HOME": os.path.abspath("clones"),
+    })
 
     try:
         result = subprocess.run(
-            ["git", "clone", "--depth", "1", repo_url, clone_path],
+            ["git", "-c", "credential.helper=", "clone", "--depth", "1", repo_url, clone_path],
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -119,7 +140,7 @@ def clone_repo(repo_url: str, repo_id: str) -> str:
 
 def cleanup_clone(repo_id: str) -> None:
     """Delete the clone directory. Always call this in a finally block."""
-    clone_path = f"clones/{repo_id}"
+    clone_path = clone_dir(repo_id)
     if os.path.exists(clone_path):
         _rmtree(clone_path)
 
@@ -132,6 +153,7 @@ def collect_files(clone_path: str) -> list[dict]:
     """
     max_files = int(os.getenv("MAX_FILES_PER_REPO", "2000"))
     root = Path(clone_path)
+    real_root = root.resolve()
     collected: list[dict] = []
 
     # Files with no extension that are still worth indexing
@@ -141,6 +163,9 @@ def collect_files(clone_path: str) -> list[dict]:
     }
 
     for file_path in root.rglob("*"):
+        # A cloned symlink can point anywhere on this machine. Never follow one.
+        if file_path.is_symlink() or not file_path.resolve().is_relative_to(real_root):
+            continue
         if not file_path.is_file():
             continue
         if any(part in EXCLUDE_DIRS for part in file_path.parts):
@@ -405,8 +430,30 @@ def _get_embed_model():
     return _FallbackAdapter(), "local"
 
 
-def embed_and_store(chunks: list[dict], repo_id: str, _progress_repo: str | None = None) -> int:
-    """Embed chunks in batches and write to the repo's Chroma collection. Returns total stored."""
+def _staging_name(repo_id: str) -> str:
+    return f"{repo_id}_staging"
+
+
+def _write_new_json(repo_id: str, kind: str, data) -> tuple[str, str]:
+    """Write deps/ data beside the live file. Returns (temporary, final) paths."""
+    os.makedirs("deps", exist_ok=True)
+    tmp, final = f"deps/{repo_id}_{kind}.new.json", f"deps/{repo_id}_{kind}.json"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+    return tmp, final
+
+
+def embed_and_store(
+    chunks: list[dict],
+    repo_id: str,
+    _progress_repo: str | None = None,
+    collection_name: str | None = None,
+) -> int:
+    """Embed chunks in batches and write to the repo's Chroma collection. Returns total stored.
+
+    `collection_name` overrides the target collection (used to build a new index
+    beside the live one).
+    """
     if not chunks:
         return 0
 
@@ -424,7 +471,7 @@ def embed_and_store(chunks: list[dict], repo_id: str, _progress_repo: str | None
     chunks = deduped
 
     embed_model, provider = _get_embed_model()
-    collection = get_or_create_collection(repo_id)
+    collection = get_or_create_collection(collection_name or repo_id)
     total_stored = 0
     file_chunk_totals: dict[str, int] = {}
     for c in chunks:
@@ -435,6 +482,8 @@ def embed_and_store(chunks: list[dict], repo_id: str, _progress_repo: str | None
     total_files = len(file_chunk_totals)
 
     for i in range(0, len(chunks), _EMBED_BATCH_SIZE):
+        if _progress_repo and is_cancelled(_progress_repo):
+            raise HTTPException(status_code=499, detail="Indexing cancelled")
         batch = chunks[i:i + _EMBED_BATCH_SIZE]
         texts = [c["text"] for c in batch]
 
@@ -495,12 +544,15 @@ def embed_and_store(chunks: list[dict], repo_id: str, _progress_repo: str | None
 
 def _run_pipeline(repo_id: str, repo_url: str) -> None:
     clone_path: str | None = None
+    staging = _staging_name(repo_id)
+    new_files: list[tuple[str, str]] = []
     try:
         def _raise_if_cancelled() -> None:
             if is_cancelled(repo_id):
                 raise HTTPException(status_code=499, detail="Indexing cancelled")
 
         _raise_if_cancelled()
+        drop_collection(staging)  # left over from a crashed run
         set_progress(repo_id, stage="cloning", percent=5, message="Cloning repository...", error=None)
         clone_path = clone_repo(repo_url, repo_id)
 
@@ -510,8 +562,8 @@ def _run_pipeline(repo_id: str, repo_url: str) -> None:
         set_progress(repo_id, total_files=len(files), percent=25)
 
         # Branch parallelism: chunk+embed runs concurrently with dep graph build.
-        # Both consume `files` read-only and write disjoint outputs (Chroma vs
-        # deps/{repo_id}_deps.json). The dep graph branch shadows under embedding
+        # Both consume `files` read-only and produce separate outputs (Chroma vs
+        # the graph saved below). The dep graph branch shadows under embedding
         # on most repos. Only the chunk/embed branch sets `stage` to avoid
         # user-visible label flapping.
         with ThreadPoolExecutor(max_workers=2, thread_name_prefix="branch") as branches:
@@ -528,10 +580,12 @@ def _run_pipeline(repo_id: str, repo_url: str) -> None:
                 chunks = chunk_files(files, progress_repo_id=repo_id)
                 _raise_if_cancelled()
                 set_progress(repo_id, stage="embedding", percent=40, message="Embedding chunks...")
-                return embed_and_store(chunks, repo_id, _progress_repo=repo_id)
+                return embed_and_store(
+                    chunks, repo_id, _progress_repo=repo_id, collection_name=staging
+                )
 
-            def _deps_branch() -> None:
-                build_dependency_graph(files, clone_path, repo_id)
+            def _deps_branch() -> dict:
+                return build_dependency_graph(files)
 
             chunk_future = branches.submit(_chunk_embed_branch)
             deps_future = branches.submit(_deps_branch)
@@ -546,7 +600,7 @@ def _run_pipeline(repo_id: str, repo_url: str) -> None:
             except BaseException as e:
                 chunk_err = e
             try:
-                deps_future.result()
+                deps = deps_future.result()
             except BaseException as e:
                 deps_err = e
             if chunk_err is not None:
@@ -563,9 +617,14 @@ def _run_pipeline(repo_id: str, repo_url: str) -> None:
             files_processed=len(files),
             total_files=len(files),
         )
-        os.makedirs("deps", exist_ok=True)
-        with open(f"deps/{repo_id}_files.json", "w", encoding="utf-8") as fh:
-            json.dump([f["rel_path"] for f in files], fh)
+        # The new index is complete: swap it in for the old one. Everything that
+        # can fail for lack of disk space is written before the swap.
+        new_files.append(_write_new_json(repo_id, "deps", deps))
+        new_files.append(_write_new_json(repo_id, "files", [f["rel_path"] for f in files]))
+        get_or_create_collection(staging)  # an empty repo has not created it yet
+        swap_in(staging, repo_id)
+        for tmp, final in new_files:
+            os.replace(tmp, final)
 
         _raise_if_cancelled()
 
@@ -585,6 +644,7 @@ def _run_pipeline(repo_id: str, repo_url: str) -> None:
         run_cheap_sync(repo_id)
 
         upsert_project(repo_id, repo_url, chunk_count)
+        _raise_if_cancelled()
         set_progress(
             repo_id,
             stage="done",
@@ -601,66 +661,74 @@ def _run_pipeline(repo_id: str, repo_url: str) -> None:
         schedule_rag_background(repo_id)
     except HTTPException as e:
         if str(e.detail) == "Indexing cancelled":
+            # Only deleting the project cancels a run, so nothing should remain.
+            try:
+                drop_collection(repo_id)
+                delete_derived_files(repo_id)
+            except Exception:
+                pass
             set_progress(repo_id, stage="cancelled", percent=0, message="Cancelled", error=None)
             return
-        try:
-            get_client().delete_collection(repo_id)
-        except Exception:
-            pass
         set_progress(repo_id, stage="error", error=str(e.detail))
     except Exception as e:
-        try:
-            get_client().delete_collection(repo_id)
-        except Exception:
-            pass
         set_progress(repo_id, stage="error", error=str(e))
     finally:
-        if clone_path:
-            cleanup_clone(repo_id)
+        try:
+            drop_collection(staging)
+        except Exception:
+            pass
+        for tmp, _ in new_files:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+        try:
+            if clone_path:
+                cleanup_clone(repo_id)
+        finally:
+            end_run(repo_id)
 
 
 @router.post("/index")
 async def index_repo(request: IndexRequest, background_tasks: BackgroundTasks):
     validate_url(request.repo_url)
     repo_id = get_repo_id(request.repo_url)
-    clear_cancelled(repo_id)
 
-    files_json_path = f"deps/{repo_id}_files.json"
+    # Claim the repo before looking at any stored state, so a repeat submit can
+    # never touch the data of a run that is already in flight.
+    claim = begin_run(repo_id)
+    if claim == "running":
+        return {"repo_id": repo_id, "status": "indexing"}
+    if claim == "stopping":
+        raise HTTPException(
+            status_code=409,
+            detail="The previous indexing run for this repo is still stopping. Try again in a moment.",
+        )
 
-    # Already indexed — only short-circuit when BOTH collection and files.json exist.
-    # If files.json is missing the previous run failed partway; fall through to re-index.
-    if not request.force and collection_exists(repo_id) and os.path.exists(files_json_path):
-        collection = get_or_create_collection(repo_id)
-        n = collection.count()
-        if n > 0:
-            upsert_project(repo_id, request.repo_url, n)
-            return {
-                "repo_id": repo_id,
-                "status": "already_indexed",
-                "chunk_count": n,
-            }
+    try:
+        # Already indexed: only short-circuit when BOTH collection and files.json exist.
+        # If files.json is missing the previous run failed partway; fall through to re-index.
+        if not request.force and collection_exists(repo_id) and os.path.exists(f"deps/{repo_id}_files.json"):
+            n = get_collection(repo_id).count()
+            if n > 0:
+                upsert_project(repo_id, request.repo_url, n)
+                clear_progress(repo_id)
+                end_run(repo_id)
+                return {
+                    "repo_id": repo_id,
+                    "status": "already_indexed",
+                    "chunk_count": n,
+                }
+    except Exception:
+        clear_progress(repo_id)
+        end_run(repo_id)
+        raise
 
-    # Stale/partial collection — wipe so we start clean
-    if collection_exists(repo_id):
-        try:
-            get_client().delete_collection(repo_id)
-        except Exception:
-            pass
-
-    # Concurrency guard: if a run is already in flight for this repo, just say so.
-    with PROGRESS_LOCK:
-        cur = INDEXING_PROGRESS.get(repo_id)
-        if cur and cur.stage not in ("done", "error", "cancelled"):
-            return {"repo_id": repo_id, "status": "indexing"}
-
-    set_progress(repo_id, stage="queued", percent=0, error=None, message="Queued",
-                 current_file=None, files_processed=0, total_files=0)
+    # Any existing index stays in place until the new one is complete.
     background_tasks.add_task(_run_pipeline, repo_id, request.repo_url)
     return {"repo_id": repo_id, "status": "indexing"}
 
 
 @router.get("/index/progress/{repo_id}")
-def get_index_progress(repo_id: str):
+def get_index_progress(repo_id: RepoId):
     if is_cancelled(repo_id):
         return {
             "stage": "cancelled",
@@ -674,7 +742,7 @@ def get_index_progress(repo_id: str):
     p = get_progress(repo_id)
     if p:
         return p.model_dump()
-    if collection_exists(repo_id) and get_or_create_collection(repo_id).count() > 0:
+    if collection_exists(repo_id) and get_collection(repo_id).count() > 0:
         return {
             "stage": "done",
             "percent": 100,
@@ -688,7 +756,7 @@ def get_index_progress(repo_id: str):
 
 
 @router.get("/status/{repo_id}")
-def get_status(repo_id: str):
+def get_status(repo_id: RepoId):
     if not collection_exists(repo_id):
         raise HTTPException(status_code=404, detail="Repo not found")
     return {"repo_id": repo_id, "indexed": True}

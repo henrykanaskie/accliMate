@@ -2,6 +2,8 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <!-- Generated docs and diagrams must not load remote images -->
+  <meta http-equiv="Content-Security-Policy" content="img-src 'self' data:">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>AccliMate — Workspace</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -1676,15 +1678,15 @@
 <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
 <script>
   // Initialize Mermaid once for the System Flow tab. `startOnLoad: false`
-  // because we render on demand; `securityLevel: 'loose'` is fine — diagram
-  // source comes from our own backend, not user input.
+  // because we render on demand. `securityLevel: 'strict'` because diagram
+  // source is model output about whatever repo was indexed.
   // The custom theme matches the surrounding dark UI: cyan/violet accents
   // on rounded translucent nodes, dashed subgraph outlines.
   if (typeof mermaid !== "undefined") {
     mermaid.initialize({
       startOnLoad: false,
       theme: "base",
-      securityLevel: "loose",
+      securityLevel: "strict",
       flowchart: {
         curve: "basis",
         htmlLabels: true,
@@ -1741,7 +1743,7 @@ async function forceReindex() {
     const data = await res.json();
     if (!res.ok) throw new Error(data.detail || "Re-index failed");
     // Redirect back to index page so user sees progress bar
-    window.location.href = `index.html?url=${encodeURIComponent(REPO_URL)}&force=1`;
+    window.location.href = "index.html";
   } catch (err) {
     btn.disabled = false;
     btn.textContent = "↺ Re-index";
@@ -1829,7 +1831,7 @@ function ensureTab(id, label, icon) {
     tab = document.createElement("button");
     tab.className = "ctx-tab";
     tab.id = `tab-${id}`;
-    tab.innerHTML = `${icon} ${label} <span class="tab-close" title="Close">×</span>`;
+    tab.innerHTML = `${icon} ${esc(label)} <span class="tab-close" title="Close">×</span>`;
     tab.addEventListener("click", e => {
       if (e.target.classList.contains("tab-close")) {
         tab.remove();
@@ -1846,7 +1848,7 @@ function ensureTab(id, label, icon) {
     tabs[tabs.length - 1].insertAdjacentElement("afterend", tab);
   } else {
     // Update label but keep close button
-    tab.innerHTML = `${icon} ${label} <span class="tab-close" title="Close">×</span>`;
+    tab.innerHTML = `${icon} ${esc(label)} <span class="tab-close" title="Close">×</span>`;
   }
   return tab;
 }
@@ -1981,7 +1983,12 @@ const inputEl    = document.getElementById("chat-input");
 const sendBtn    = document.getElementById("send-btn");
 
 function esc(s) {
-  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+    .replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+}
+
+function unesc(s) {
+  return s.replace(/&lt;/g,"<").replace(/&gt;/g,">").replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,"&");
 }
 
 function appendMsg(role, html, response) {
@@ -2207,7 +2214,7 @@ function formatAnswer(text, citations) {
   html = html.replace(/`([^`\n]+)`/g, (_, inner) => {
     // Looks like a file path: contains / or . and a recognised extension
     if (/[./]/.test(inner) && /\.(py|js|ts|tsx|jsx|go|rs|java|cpp|cs|rb|md|toml|yaml|yml|json|sh|env)$/i.test(inner.trim())) {
-      const filePath = inner.trim();
+      const filePath = unesc(inner.trim());
       return `<span class="cite-chip inline-cite" data-path="${esc(filePath)}" data-start="0" data-end="0">${esc(filePath.split('/').pop())}</span>`;
     }
     return `<code>${inner}</code>`;
@@ -2222,7 +2229,7 @@ function formatAnswer(text, citations) {
   // Inline citation markers [path:line] or [path:start-end] → cite-chip spans
   // path arrives already HTML-escaped from esc(text) above, so unescape before re-escaping into attrs
   html = html.replace(/\[([^\]\n]+):(\d+)(?:-(\d+))?\]/g, (match, escapedPath, start, end) => {
-    const filePath = escapedPath.replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>');
+    const filePath = unesc(escapedPath);
     const s = parseInt(start, 10);
     const e = end ? parseInt(end, 10) : s;
     const endStr = e !== s ? `-${e}` : '';
@@ -2233,7 +2240,7 @@ function formatAnswer(text, citations) {
   const _citeExt = /\.(py|js|ts|tsx|jsx|go|rs|java|cpp|cs)$/i;
   html = html.replace(/(?<!["\w/])([a-zA-Z0-9_/.\\-]+\.\w+):(\d+)(?:-(\d+))?/g, (match, rawPath, start, end) => {
     if (!_citeExt.test(rawPath)) return match;
-    const filePath = rawPath.replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>');
+    const filePath = unesc(rawPath);
     const s = parseInt(start, 10);
     const e = end ? parseInt(end, 10) : s;
     const endStr = e !== s ? `-${e}` : '';
@@ -5176,6 +5183,19 @@ document.addEventListener("mouseup", () => {
 
   function tabIdFor(key) {
     return "onboard-" + key.replace(/[^a-zA-Z0-9]/g, "_");
+  }
+
+  // Docs are model output about an untrusted repo and marked does not sanitize:
+  // show raw HTML as text, and only keep links with a safe scheme. No images.
+  if (typeof marked !== "undefined") {
+    const safeUrl = (u) => /^(https?:\/\/|mailto:|#)/i.test(String(u || ""));
+    marked.use({
+      renderer: {
+        html: (html) => esc(html),
+        link: (href, title, text) => safeUrl(href) ? false : text,
+        image: (href, title, text) => esc(text),
+      },
+    });
   }
 
   function renderMarkdown(text) {
