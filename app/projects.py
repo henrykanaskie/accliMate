@@ -1,12 +1,13 @@
 import json
 import os
+import shutil
 from datetime import datetime, timezone
 from threading import Lock
 from urllib.parse import urlparse
 
 from fastapi import APIRouter
 from db import get_client
-from progress import INDEXING_PROGRESS, PROGRESS_LOCK
+from progress import INDEXING_PROGRESS, PROGRESS_LOCK, cancel_repo
 
 REGISTRY_PATH = "deps/projects.json"
 _LOCK = Lock()
@@ -108,6 +109,7 @@ def _project_display_name(entry: dict) -> str:
 
 @router.delete("/projects/{repo_id}")
 def delete_project(repo_id: str):
+    cancel_repo(repo_id)
     with _LOCK:
         entries = [e for e in _read() if e.get("repo_id") != repo_id]
         _write_atomic(entries)
@@ -122,6 +124,10 @@ def delete_project(repo_id: str):
             os.remove(path)
         except OSError:
             pass
+    try:
+        shutil.rmtree(f"clones/{repo_id}")
+    except OSError:
+        pass
     return {"status": "deleted", "repo_id": repo_id}
 
 
@@ -130,6 +136,8 @@ def _get_indexing_status(repo_id: str) -> str:
     with PROGRESS_LOCK:
         prog = INDEXING_PROGRESS.get(repo_id)
     if prog is None:
+        return "ready"
+    if prog.stage == "cancelled":
         return "ready"
     if prog.stage == "error":
         return "error"
@@ -155,7 +163,7 @@ def get_projects():
         for repo_id, prog in INDEXING_PROGRESS.items():
             if repo_id in known_ids:
                 continue
-            if prog.stage in ("done", "error"):
+            if prog.stage in ("done", "error", "cancelled"):
                 continue
             enriched.insert(0, {
                 "repo_id": repo_id,

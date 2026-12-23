@@ -681,6 +681,84 @@
 
     /* ── System tab ── */
     #layer-system { background: var(--bg-main); }
+
+    /* Architecture pattern banner — top-left card stating the high-level style. */
+    #system-arch-banner {
+      position: absolute; top: 10px; left: 12px; z-index: 5;
+      max-width: 460px;
+      display: flex; flex-direction: column; gap: 4px;
+      background: rgba(22,22,30,.78); padding: 10px 14px;
+      border: 1px solid var(--border); border-radius: 8px;
+      backdrop-filter: blur(6px);
+      font-family: var(--font-ui);
+      pointer-events: auto;
+    }
+    #system-arch-banner[hidden] { display: none; }
+    #system-arch-pattern {
+      font-size: 12.5px; font-weight: 700; color: var(--text-1);
+      letter-spacing: .01em;
+    }
+    #system-arch-style {
+      font-size: 10.5px; font-weight: 600;
+      color: var(--cyan);
+      text-transform: uppercase; letter-spacing: .08em;
+    }
+    #system-arch-summary {
+      font-size: 11.5px; color: var(--text-2); line-height: 1.5;
+    }
+    #system-arch-banner:empty,
+    #system-arch-summary:empty { display: none; }
+
+    /* Legend — bottom strip showing the icon/color/shape language used. */
+    #system-legend {
+      position: absolute; bottom: 12px; left: 12px; right: 12px; z-index: 5;
+      display: flex; flex-wrap: wrap; gap: 6px 12px;
+      align-items: center; justify-content: center;
+      background: rgba(22,22,30,.78);
+      padding: 7px 12px;
+      border: 1px solid var(--border); border-radius: 8px;
+      backdrop-filter: blur(6px);
+      font-family: var(--font-ui);
+      pointer-events: none;
+    }
+    #system-legend[hidden] { display: none; }
+    .legend-item {
+      display: inline-flex; align-items: center; gap: 6px;
+      font-size: 10.5px; font-weight: 600;
+      color: var(--text-2);
+      text-transform: uppercase; letter-spacing: .07em;
+    }
+    .legend-swatch {
+      display: inline-flex; align-items: center; justify-content: center;
+      width: 22px; height: 14px;
+      border: 1.5px solid currentColor;
+      border-radius: 3px;
+    }
+    .legend-swatch.k-database {
+      border-radius: 11px / 5px;
+    }
+    .legend-swatch.k-external { border-style: dashed; }
+    .legend-swatch.k-cache {
+      box-shadow: inset 0 0 0 1px rgba(255,255,255,.18);
+    }
+    .legend-swatch.k-queue {
+      background: repeating-linear-gradient(
+        90deg, transparent 0 4px, currentColor 4px 5px
+      );
+    }
+    .legend-icon {
+      display: inline-flex; width: 14px; height: 14px;
+    }
+    .legend-divider {
+      width: 1px; height: 14px;
+      background: var(--border);
+    }
+    .legend-edge {
+      display: inline-flex; align-items: center; gap: 5px;
+      color: var(--text-2);
+    }
+    .legend-edge svg { display: block; }
+
     #system-toolbar {
       position: absolute; top: 10px; right: 12px;
       display: flex; gap: 6px; z-index: 5; align-items: center;
@@ -694,6 +772,461 @@
     }
     #system-svg { width: 100%; height: 100%; display: block; cursor: grab; }
     #system-svg:active { cursor: grabbing; }
+
+    /* Hover-driven tool fan-out — chips orbit the hovered component card,
+       each chip naming a specific tool/library/model from `tech`. */
+    .system-expand-layer { pointer-events: none; }
+    .system-expand-link {
+      stroke-width: 1.1;
+      stroke-opacity: .55;
+      stroke-dasharray: 2 3;
+    }
+    .system-expand-chip rect {
+      filter: drop-shadow(0 2px 6px rgba(0, 0, 0, .45));
+    }
+    .system-expand-chip text {
+      font-family: var(--font-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+      font-size: 10.5px;
+      font-weight: 500;
+      letter-spacing: .01em;
+      pointer-events: none;
+      user-select: none;
+    }
+    .system-node.expanded > rect {
+      filter: drop-shadow(0 0 8px rgba(125, 207, 255, .35));
+    }
+
+    /* Subsystem nodes (top-level overview on large/huge repos): rendered with
+       a dashed border so they read as "open me" rather than "leaf component". */
+    .system-node.is-subsystem rect {
+      stroke-dasharray: 5 4;
+      stroke-width: 2;
+    }
+    .system-node.is-subsystem:hover rect {
+      filter: drop-shadow(0 0 10px rgba(187, 154, 247, .35));
+    }
+    .system-node-drill {
+      font-family: var(--font-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+      font-size: 9.5px;
+      fill: rgba(228, 228, 240, 0.65);
+      letter-spacing: .04em;
+      pointer-events: none;
+    }
+    .system-node-status {
+      font-family: var(--font-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+      font-size: 9.5px;
+      pointer-events: none;
+    }
+    .system-node-status.status-pending,
+    .system-node-status.status-running { fill: #e0af68; }
+    .system-node-status.status-done    { fill: #9ece6a; }
+    .system-node-status.status-error   { fill: #f7768e; }
+
+    #system-back-btn { margin-right: 4px; }
+    #system-breadcrumb {
+      font-family: var(--font-code); font-size: 11px; color: var(--text-1);
+      padding-right: 8px; max-width: 280px; white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis;
+    }
+
+    /* ── System Flow tab (Mermaid) ────────────────────────────────────────── */
+    /* Layered backdrop: cyan top-center pole + purple bottom-right pole +
+       a soft 1px blueprint dot grid that fades at the edges via mask. */
+    #layer-system-flow {
+      background:
+        radial-gradient(900px 540px at 50% -4%, rgba(125, 207, 255, 0.10) 0%, transparent 60%),
+        radial-gradient(720px 480px at 92% 96%, rgba(187, 154, 247, 0.09) 0%, transparent 60%),
+        var(--bg-main);
+    }
+    #layer-system-flow::before {
+      content: "";
+      position: absolute; inset: 0;
+      background-image: radial-gradient(circle, rgba(255, 255, 255, .045) 1px, transparent 1px);
+      background-size: 22px 22px;
+      -webkit-mask-image: radial-gradient(ellipse 80% 80% at 50% 50%, #000 55%, transparent 100%);
+      mask-image: radial-gradient(ellipse 80% 80% at 50% 50%, #000 55%, transparent 100%);
+      pointer-events: none;
+      z-index: 0;
+    }
+    #flow-arch-banner { display: none !important; }
+    #flow-arch-pattern {
+      font-size: 13px; font-weight: 700; color: var(--text-1);
+      letter-spacing: .01em;
+    }
+    #flow-arch-style {
+      font-size: 10.5px; font-weight: 600;
+      color: var(--cyan, #7dcfff);
+      text-transform: uppercase; letter-spacing: .08em;
+    }
+    #flow-arch-style:empty { display: none; }
+    #flow-arch-summary {
+      font-size: 12px; color: var(--text-2); line-height: 1.55;
+    }
+    #flow-arch-summary:empty { display: none; }
+
+    #flow-toolbar {
+      position: absolute; top: 12px; right: 14px; z-index: 5;
+      display: flex; gap: 8px; align-items: center;
+      background: rgba(22, 22, 30, .82);
+      padding: 7px 12px;
+      border: 1px solid var(--border); border-radius: 8px;
+      backdrop-filter: blur(8px);
+    }
+    #flow-status {
+      font-family: var(--font-code); font-size: 11px; color: var(--text-2);
+      padding-right: 4px;
+    }
+    #flow-back-btn { margin-right: 4px; }
+    #flow-breadcrumb {
+      font-family: var(--font-code); font-size: 11px; color: var(--text-1);
+      padding-right: 8px; max-width: 280px; white-space: nowrap;
+      overflow: hidden; text-overflow: ellipsis;
+    }
+    /* Subsystem nodes in the Flow Mermaid diagram show a hover affordance
+       so the click-to-drill-in is discoverable. */
+    #flow-mermaid g.node.is-subsystem { cursor: zoom-in; }
+    #flow-mermaid g.node.is-subsystem:hover > rect,
+    #flow-mermaid g.node.is-subsystem:hover > polygon,
+    #flow-mermaid g.node.is-subsystem:hover > path {
+      filter: drop-shadow(0 0 10px rgba(187, 154, 247, .55));
+    }
+
+    /* Mermaid render host. Scroll inside the viewport instead of stretching
+       beyond the layer — keeps zoom UX predictable on long flows. */
+    #flow-mermaid {
+      position: absolute; inset: 0;
+      overflow: auto;
+      padding: 80px 28px 28px;
+      display: flex; align-items: flex-start; justify-content: center;
+      z-index: 1;
+    }
+    #flow-mermaid svg {
+      max-width: 100%;
+      height: auto;
+      font-family: var(--font-ui) !important;
+      filter: drop-shadow(0 8px 22px rgba(0, 0, 0, .45));
+    }
+    /* Node shape, typography, padded corners. Per-kind fill/stroke comes
+       from injected classDefs in _decorateMermaid(); the rules below are
+       the kind-agnostic baseline. */
+    #flow-mermaid .node rect,
+    #flow-mermaid .node polygon,
+    #flow-mermaid .node path {
+      rx: 12 !important; ry: 12 !important;
+      stroke-width: 1.8 !important;
+    }
+    /* Node label sizing must match Mermaid's pre-render measurement
+       (theme default ~13px regular) — bumping size or weight here makes
+       text overflow the foreignObject Mermaid reserved for it. */
+    #flow-mermaid .node .label,
+    #flow-mermaid .node foreignObject div {
+      font-family: var(--font-ui) !important;
+      font-size: 13px !important;
+      font-weight: 500;
+      letter-spacing: .005em;
+      line-height: 1.3;
+    }
+    #flow-mermaid .node i,
+    #flow-mermaid .node em {
+      font-family: var(--font-code, ui-monospace, SFMono-Regular, Menlo, monospace) !important;
+      font-style: normal;
+      font-size: 10.5px !important;
+      font-weight: 500;
+      letter-spacing: .02em;
+      color: var(--text-3, #9aa0b4) !important;
+      opacity: .92;
+    }
+
+    /* Per-kind glow. The classDef stroke handles color; this just adds
+       a soft outer halo so each kind reads like its own family of node. */
+    #flow-mermaid g.node.kind-ui      > rect,
+    #flow-mermaid g.node.kind-ui      > polygon,
+    #flow-mermaid g.node.kind-ui      > path { filter: drop-shadow(0 0 6px rgba(125, 207, 255, .35)); }
+    #flow-mermaid g.node.kind-service > rect,
+    #flow-mermaid g.node.kind-service > polygon,
+    #flow-mermaid g.node.kind-service > path { filter: drop-shadow(0 0 6px rgba(122, 162, 247, .30)); }
+    #flow-mermaid g.node.kind-database > rect,
+    #flow-mermaid g.node.kind-database > polygon,
+    #flow-mermaid g.node.kind-database > path { filter: drop-shadow(0 0 6px rgba(158, 206, 106, .32)); }
+    #flow-mermaid g.node.kind-external > rect,
+    #flow-mermaid g.node.kind-external > polygon,
+    #flow-mermaid g.node.kind-external > path { filter: drop-shadow(0 0 6px rgba(187, 154, 247, .34)); }
+    #flow-mermaid g.node.kind-queue   > rect,
+    #flow-mermaid g.node.kind-queue   > polygon,
+    #flow-mermaid g.node.kind-queue   > path { filter: drop-shadow(0 0 6px rgba(224, 175, 104, .32)); }
+    #flow-mermaid g.node.kind-worker  > rect,
+    #flow-mermaid g.node.kind-worker  > polygon,
+    #flow-mermaid g.node.kind-worker  > path { filter: drop-shadow(0 0 6px rgba(255, 158, 100, .32)); }
+    #flow-mermaid g.node.kind-cache   > rect,
+    #flow-mermaid g.node.kind-cache   > polygon,
+    #flow-mermaid g.node.kind-cache   > path { filter: drop-shadow(0 0 6px rgba(247, 118, 142, .32)); }
+
+    /* Edges: thicker strokes, glow, animated dashes for async (linkStyle
+       injects stroke-dasharray on async links — the [stroke-dasharray]
+       attribute selector below picks them up). */
+    #flow-mermaid .edgePath .path,
+    #flow-mermaid .flowchart-link {
+      stroke-width: 1.8 !important;
+      stroke-opacity: .92;
+      filter: drop-shadow(0 0 3px rgba(122, 162, 247, .35));
+    }
+    @keyframes flow-march { to { stroke-dashoffset: -20; } }
+    #flow-mermaid .edgePath .path[stroke-dasharray],
+    #flow-mermaid .flowchart-link[stroke-dasharray] {
+      animation: flow-march 1.4s linear infinite;
+      filter: drop-shadow(0 0 4px rgba(187, 154, 247, .45));
+    }
+    /* Sharper, brighter arrowheads */
+    #flow-mermaid marker path,
+    #flow-mermaid defs marker path {
+      fill-opacity: 1 !important;
+      stroke-opacity: 1 !important;
+    }
+    /* Edge labels: plain text, no chip. Padding/border on the inner div
+       breaks Mermaid's foreignObject sizing (text gets cut off), so we
+       keep it bare and let the text breathe over the canvas. */
+    #flow-mermaid .edgeLabel {
+      font-family: var(--font-ui) !important;
+      font-size: 11px !important;
+      font-weight: 500;
+      background: transparent !important;
+      color: var(--text-1) !important;
+      padding: 0 !important;
+      border: 0 !important;
+      line-height: 1.35 !important;
+    }
+    #flow-mermaid .edgeLabel foreignObject > div,
+    #flow-mermaid .edgeLabel foreignObject > div > span {
+      background: transparent !important;
+      padding: 0 !important;
+      white-space: nowrap;
+    }
+    #flow-mermaid .edgeLabel rect,
+    #flow-mermaid .edgeLabels .label rect {
+      fill: transparent !important;
+      stroke: none !important;
+    }
+
+    /* Tier lanes: per-tier classDef sets fill/stroke; baseline keeps
+       rounded corners and soft outline. */
+    #flow-mermaid .cluster rect {
+      rx: 16 !important; ry: 16 !important;
+      stroke-width: 1 !important;
+    }
+    #flow-mermaid .cluster .nodeLabel,
+    #flow-mermaid .cluster .label {
+      font-size: 11px !important;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: .04em;
+      color: var(--text-2) !important;
+      opacity: .92;
+    }
+
+    /* Hover & active states. Active highlights pick up kind color so the
+       narrative animation reads as "this kind, intensified" rather than
+       always cyan. */
+    #flow-mermaid .node {
+      transition: filter .2s, transform .2s;
+      cursor: pointer;
+    }
+    #flow-mermaid .node:hover > rect,
+    #flow-mermaid .node:hover > polygon,
+    #flow-mermaid .node:hover > path {
+      filter: brightness(1.22);
+      transform: translateY(-1px);
+    }
+    #flow-mermaid .node.active > rect,
+    #flow-mermaid .node.active > polygon,
+    #flow-mermaid .node.active > circle,
+    #flow-mermaid .node.active > path {
+      stroke: #7dcfff !important;
+      stroke-width: 2.6 !important;
+      filter: drop-shadow(0 0 12px rgba(125, 207, 255, .65));
+    }
+    #flow-mermaid .node.active.kind-service > rect { stroke: #7aa2f7 !important; filter: drop-shadow(0 0 12px rgba(122, 162, 247, .65)); }
+    #flow-mermaid .node.active.kind-database > rect { stroke: #9ece6a !important; filter: drop-shadow(0 0 12px rgba(158, 206, 106, .65)); }
+    #flow-mermaid .node.active.kind-external > rect { stroke: #bb9af7 !important; filter: drop-shadow(0 0 12px rgba(187, 154, 247, .65)); }
+    #flow-mermaid .node.active.kind-queue    > rect { stroke: #e0af68 !important; filter: drop-shadow(0 0 12px rgba(224, 175, 104, .65)); }
+    #flow-mermaid .node.active.kind-worker   > rect { stroke: #ff9e64 !important; filter: drop-shadow(0 0 12px rgba(255, 158, 100, .65)); }
+    #flow-mermaid .node.active.kind-cache    > rect { stroke: #f7768e !important; filter: drop-shadow(0 0 12px rgba(247, 118, 142, .65)); }
+
+    /* Floating legend (top-left). Starts collapsed so it's just a small
+       pill by default and doesn't cover the diagram. Click to expand. */
+    #flow-legend {
+      position: absolute; top: 12px; left: 14px; z-index: 5;
+      background: rgba(22, 22, 30, .82);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      backdrop-filter: blur(8px);
+      box-shadow: 0 6px 24px rgba(0, 0, 0, .28);
+      font-family: var(--font-ui);
+      min-width: 0;
+      max-width: 200px;
+      overflow: hidden;
+    }
+    #flow-legend[hidden] { display: none; }
+    .flow-legend-toggle {
+      width: 100%;
+      display: flex; align-items: center; gap: 8px;
+      background: transparent;
+      border: 0;
+      padding: 9px 12px;
+      color: var(--text-1);
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: .12em;
+      cursor: pointer;
+    }
+    .flow-legend-toggle:hover { background: rgba(255, 255, 255, .04); }
+    .flow-legend-dot {
+      width: 8px; height: 8px; border-radius: 50%;
+      background: linear-gradient(135deg, #7dcfff, #bb9af7);
+      box-shadow: 0 0 6px rgba(125, 207, 255, .55);
+    }
+    .flow-legend-body {
+      padding: 4px 12px 12px;
+      display: flex; flex-direction: column; gap: 10px;
+      border-top: 1px solid var(--border);
+    }
+    #flow-legend.collapsed .flow-legend-body { display: none; }
+    .flow-legend-title {
+      font-size: 9.5px; font-weight: 700;
+      text-transform: uppercase; letter-spacing: .14em;
+      color: var(--text-3);
+      margin: 6px 0 4px;
+    }
+    .flow-legend-row {
+      display: flex; align-items: center; gap: 8px;
+      font-size: 11.5px; color: var(--text-2);
+      padding: 2px 0;
+      text-transform: capitalize;
+    }
+    .legend-swatch {
+      width: 12px; height: 12px;
+      border-radius: 4px;
+      border: 1.5px solid currentColor;
+      flex: 0 0 auto;
+    }
+    .legend-swatch.swatch-ui       { color: #7dcfff; background: rgba(125, 207, 255, .18); box-shadow: 0 0 6px rgba(125, 207, 255, .40); }
+    .legend-swatch.swatch-service  { color: #7aa2f7; background: rgba(122, 162, 247, .18); box-shadow: 0 0 6px rgba(122, 162, 247, .35); }
+    .legend-swatch.swatch-database { color: #9ece6a; background: rgba(158, 206, 106, .18); box-shadow: 0 0 6px rgba(158, 206, 106, .35); }
+    .legend-swatch.swatch-external { color: #bb9af7; background: rgba(187, 154, 247, .18); box-shadow: 0 0 6px rgba(187, 154, 247, .38); border-style: dashed; }
+    .legend-swatch.swatch-queue    { color: #e0af68; background: rgba(224, 175, 104, .18); box-shadow: 0 0 6px rgba(224, 175, 104, .35); }
+    .legend-swatch.swatch-worker   { color: #ff9e64; background: rgba(255, 158, 100, .18); box-shadow: 0 0 6px rgba(255, 158, 100, .35); }
+    .legend-swatch.swatch-cache    { color: #f7768e; background: rgba(247, 118, 142, .18); box-shadow: 0 0 6px rgba(247, 118, 142, .35); }
+    .legend-line {
+      width: 22px; height: 2px;
+      flex: 0 0 auto;
+      border-radius: 2px;
+    }
+    .legend-line-sync  { background: #7aa2f7; box-shadow: 0 0 4px rgba(122, 162, 247, .55); }
+    .legend-line-async {
+      background: repeating-linear-gradient(90deg, #bb9af7 0 5px, transparent 5px 9px);
+      box-shadow: 0 0 4px rgba(187, 154, 247, .55);
+    }
+    .legend-name { letter-spacing: .02em; }
+
+    #flow-overlay {
+      position: absolute; inset: 0;
+      display: none;
+      flex-direction: column; align-items: center; justify-content: center;
+      gap: 14px;
+      background: rgba(12, 12, 20, .58);
+      backdrop-filter: blur(2px);
+      color: var(--text-2);
+      font-family: var(--font-ui);
+      font-size: 13px;
+      text-align: center;
+      padding: 0 28px;
+      z-index: 6;
+    }
+    #flow-overlay.visible { display: flex; }
+    #flow-overlay .spin {
+      width: 24px; height: 24px;
+      border: 2px solid rgba(255, 255, 255, .15);
+      border-top-color: var(--blue, #7aa2f7);
+      border-radius: 50%;
+      animation: sys-spin 0.9s linear infinite;
+    }
+    #flow-overlay.error .spin { display: none; }
+    #flow-overlay.error { color: var(--red, #f7768e); }
+    #flow-overlay pre {
+      max-width: 720px; max-height: 220px;
+      overflow: auto;
+      text-align: left;
+      font-family: var(--font-code, ui-monospace, SFMono-Regular, Menlo, monospace);
+      font-size: 11px;
+      background: rgba(0, 0, 0, .35);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 10px 12px;
+      color: var(--text-2);
+    }
+    #flow-overlay-text > div { max-width: 640px; line-height: 1.55; }
+
+    /* ── Live progress feed (System + Flow overlays) ──────────────────────
+       Shows a running narration of the architecture-generation pipeline so
+       the user sees the diagram being built instead of a static spinner.
+       Latest event sits on top in big text; the last few historical lines
+       sit underneath in smaller, faded type. */
+    .progress-feed {
+      display: flex; flex-direction: column-reverse;
+      align-items: center;
+      gap: 6px;
+      max-width: 640px;
+      width: 100%;
+      margin-top: 4px;
+      pointer-events: none;
+    }
+    .progress-feed[hidden] { display: none; }
+    .progress-feed-current {
+      font-size: 13px;
+      color: var(--text, #e8e9f3);
+      letter-spacing: .01em;
+      min-height: 18px;
+      animation: progress-in .25s ease-out;
+    }
+    .progress-feed-history {
+      display: flex; flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      width: 100%;
+    }
+    .progress-feed-history > div {
+      font-size: 11px;
+      color: var(--text-3, #8b8da3);
+      opacity: .55;
+      letter-spacing: .01em;
+      animation: progress-fade .35s ease-out;
+    }
+    .progress-feed-history > div.kind-error { color: var(--red, #f7768e); opacity: .85; }
+    .progress-feed-current.kind-error { color: var(--red, #f7768e); }
+    @keyframes progress-in {
+      from { opacity: 0; transform: translateY(4px); }
+      to   { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes progress-fade {
+      from { opacity: 0; transform: translateY(-2px); }
+      to   { opacity: .55; transform: translateY(0); }
+    }
+
+    /* Subsystem pop-in: when a subsystem finishes generating in the
+       background, briefly highlight its Mermaid node so the user sees the
+       diagram filling in rather than having to click to discover it. */
+    @keyframes flow-subsystem-pop {
+      0%   { filter: drop-shadow(0 0 0 rgba(187, 154, 247, 0)); }
+      30%  { filter: drop-shadow(0 0 14px rgba(187, 154, 247, .9)); }
+      100% { filter: drop-shadow(0 0 0 rgba(187, 154, 247, 0)); }
+    }
+    #flow-mermaid g.node.just-ready > rect,
+    #flow-mermaid g.node.just-ready > polygon,
+    #flow-mermaid g.node.just-ready > path {
+      animation: flow-subsystem-pop 1.6s ease-out;
+      stroke: #bb9af7 !important;
+    }
 
     .system-node rect {
       transition: stroke .2s, filter .2s;
@@ -710,11 +1243,93 @@
       stroke: var(--yellow) !important; stroke-width: 2.5 !important;
       filter: drop-shadow(0 0 8px rgba(224,175,104,.55));
     }
+    /* Pop-in highlight when a subsystem detail finishes generating in the
+       background. Mirrors the Mermaid #flow-mermaid g.node.just-ready rule. */
+    @keyframes system-node-pop {
+      0%   { filter: drop-shadow(0 0 0 rgba(187, 154, 247, 0)); }
+      30%  { filter: drop-shadow(0 0 14px rgba(187, 154, 247, .9)); }
+      100% { filter: drop-shadow(0 0 0 rgba(187, 154, 247, 0)); }
+    }
+    .system-node.just-ready rect {
+      animation: system-node-pop 1.6s ease-out;
+      stroke: #bb9af7 !important;
+    }
+
+    /* Title + kind pill (accent-colored, not grey body text). */
+    .system-node-body {
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 4px;
+      padding: 6px 10px;
+      height: 100%;
+      box-sizing: border-box;
+      font-family: var(--font-ui);
+      pointer-events: none;
+    }
+    .system-node-title {
+      font-size: 12px;
+      font-weight: 600;
+      color: var(--text-1);
+      line-height: 1.3;
+      white-space: nowrap;
+    }
+    .system-node-kind-pill {
+      align-self: flex-start;
+      font-family: var(--font-ui);
+      font-size: 9px;
+      font-weight: 600;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      padding: 2px 7px;
+      border-radius: 4px;
+      border: 1px solid;
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+
+    /* Kind-specific decorations — keep card geometry stable so foreignObject
+       content lines up, but encode type via stroke style + a side glyph + an
+       inline icon. */
+    .system-node[data-kind="external"] .system-shape {
+      stroke-dasharray: 6 4;
+    }
+    .system-node[data-kind="cache"] .system-shape-inner {
+      fill: none; stroke: currentColor; stroke-opacity: .55; stroke-width: 1;
+    }
+    .system-node[data-kind="queue"] .system-shape-stripes line {
+      stroke: currentColor; stroke-opacity: .5; stroke-width: 1;
+    }
+    .system-node[data-kind="database"] .system-shape-cap {
+      fill: none; stroke: currentColor; stroke-opacity: .7; stroke-width: 1.2;
+    }
+    .system-node[data-kind="ui"] .system-shape-bar {
+      stroke: currentColor; stroke-opacity: .55; stroke-width: 1;
+    }
+    .system-node[data-kind="worker"] .system-shape-cog {
+      stroke: currentColor; stroke-opacity: .55; stroke-width: 1; fill: none;
+    }
+    .system-node-tier {
+      font-family: var(--font-ui);
+      font-size: 9px; font-weight: 600;
+      letter-spacing: .08em; text-transform: uppercase;
+      color: var(--text-3);
+      margin-bottom: 1px;
+    }
+    .system-node-icon {
+      display: inline-flex; vertical-align: middle;
+      width: 13px; height: 13px;
+      margin-right: 5px;
+    }
 
     .system-edge {
       fill: none; stroke: rgba(255,255,255,0.12); stroke-width: 1.5;
       marker-end: url(#system-arrow);
       transition: stroke .15s;
+    }
+    /* Async / fire-and-forget edges read as dashed in standard arch diagrams. */
+    .system-edge[data-sync="async"] {
+      stroke-dasharray: 6 5;
     }
     /* Invisible but wide hit area so hovering near an edge reveals its label */
     .system-edge-hit {
@@ -744,6 +1359,26 @@
     .system-particle {
       fill: var(--cyan);
       filter: drop-shadow(0 0 4px rgba(125,207,255,.8));
+    }
+    /* ── Tool fan-out (zoom-in to component internals) ── */
+    .system-expand-link {
+      stroke: rgba(255,255,255,0.22);
+      stroke-width: 1;
+      stroke-dasharray: 2 3;
+      pointer-events: none;
+    }
+    .system-expand-chip rect {
+      filter: drop-shadow(0 1px 4px rgba(0,0,0,.45));
+    }
+    .system-expand-chip text {
+      font-family: var(--font-code);
+      font-size: 10.5px;
+      fill: var(--text-1);
+      pointer-events: none;
+      user-select: none;
+    }
+    .system-node.expanded rect.system-shape {
+      filter: drop-shadow(0 0 10px rgba(255,255,255,0.22));
     }
     .system-particle-label {
       font-family: var(--font-code); font-size: 10px;
@@ -780,6 +1415,104 @@
     ::-webkit-scrollbar { width: 5px; height: 5px; }
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: var(--bg-hover); border-radius: 3px; }
+
+    /* Onboarding trigger button (canvas tab bar) */
+    #onboarding-trigger-btn {
+      margin-left: auto; align-self: center;
+      background: rgba(125,207,255,.08); border: 1px solid rgba(125,207,255,.25);
+      color: var(--text-1); padding: 4px 10px; border-radius: 6px;
+      font-family: var(--font-ui); font-size: 11px; cursor: pointer;
+      white-space: nowrap;
+    }
+    #onboarding-trigger-btn:hover:not(:disabled) {
+      background: rgba(125,207,255,.18); border-color: rgba(125,207,255,.45);
+    }
+    #onboarding-trigger-btn:disabled { opacity: .6; cursor: progress; }
+
+    /* Onboarding doc layers (one per artifact, each its own tab) */
+    .layer-onboard {
+      background: var(--bg-main); overflow: auto;
+      padding: 0;
+    }
+    .doc-page {
+      max-width: 820px; margin: 0 auto; padding: 40px 56px 80px;
+      font-family: var(--font-ui); font-size: 14px; color: var(--text-1);
+      line-height: 1.7;
+    }
+    .doc-eyebrow {
+      font-family: var(--font-code); font-size: 10px; letter-spacing: .14em;
+      text-transform: uppercase; color: var(--text-3); margin-bottom: 6px;
+    }
+    .doc-page h1, .doc-page h2, .doc-page h3, .doc-page h4 {
+      color: var(--text-1); font-weight: 600; line-height: 1.3;
+      margin: 1.6em 0 .55em; letter-spacing: -.005em;
+    }
+    .doc-page h1 {
+      font-size: 26px; margin-top: 0; padding-bottom: 14px;
+      border-bottom: 1px solid var(--border);
+      background: linear-gradient(90deg, var(--text-1), var(--blue));
+      -webkit-background-clip: text; background-clip: text;
+      -webkit-text-fill-color: transparent;
+    }
+    .doc-page h2 {
+      font-size: 19px; padding-top: 4px;
+      border-top: 1px solid rgba(255,255,255,.05); margin-top: 2em; padding-top: 1.1em;
+    }
+    .doc-page h3 { font-size: 15px; color: var(--blue); }
+    .doc-page h4 { font-size: 13px; color: var(--text-2); text-transform: uppercase; letter-spacing: .06em; }
+    .doc-page p { margin: .8em 0; color: var(--text-1); }
+    .doc-page strong { color: var(--text-1); font-weight: 600; }
+    .doc-page em { color: var(--text-2); }
+    .doc-page a { color: var(--blue); text-decoration: none; border-bottom: 1px dashed rgba(122,162,247,.4); }
+    .doc-page a:hover { border-bottom-style: solid; }
+    .doc-page ul, .doc-page ol { margin: .7em 0; padding-left: 1.6em; }
+    .doc-page li { margin: .35em 0; }
+    .doc-page li::marker { color: var(--text-3); }
+    .doc-page hr { border: none; border-top: 1px solid var(--border); margin: 2em 0; }
+    .doc-page blockquote {
+      margin: 1em 0; padding: .55em 1em; border-left: 3px solid var(--blue);
+      background: rgba(122,162,247,.06); color: var(--text-2);
+      border-radius: 0 6px 6px 0;
+    }
+    .doc-page blockquote p { margin: .25em 0; }
+    .doc-page code {
+      background: rgba(255,255,255,.06); padding: 1px 6px; border-radius: 4px;
+      font-family: var(--font-code); font-size: .9em; color: var(--text-1);
+      border: 1px solid rgba(255,255,255,.05);
+    }
+    .doc-page pre {
+      background: rgba(8,10,16,.6); padding: 14px 18px; border-radius: 8px;
+      font-family: var(--font-code); font-size: 12px; overflow-x: auto;
+      white-space: pre; line-height: 1.55; margin: 1em 0;
+      border: 1px solid var(--border);
+    }
+    .doc-page pre code {
+      background: transparent; padding: 0; border: none; font-size: 12px;
+    }
+    .doc-page table {
+      border-collapse: collapse; width: 100%; margin: 1em 0; font-size: 13px;
+    }
+    .doc-page th, .doc-page td {
+      border-bottom: 1px solid var(--border); padding: 8px 12px; text-align: left;
+    }
+    .doc-page th {
+      color: var(--text-2); font-weight: 600;
+      font-size: 11px; text-transform: uppercase; letter-spacing: .05em;
+      background: rgba(255,255,255,.02);
+    }
+    .doc-page tr:hover td { background: rgba(255,255,255,.02); }
+    .doc-mermaid {
+      margin: 1.4em auto; padding: 18px;
+      background: rgba(8,10,16,.55); border: 1px solid var(--border);
+      border-radius: 10px; overflow-x: auto;
+      display: flex; justify-content: center; align-items: center;
+    }
+    .doc-mermaid svg { max-width: 100%; height: auto; }
+    .doc-error {
+      margin: 1em 0; padding: 12px 14px; border-radius: 6px;
+      background: rgba(247,118,142,.08); border: 1px solid rgba(247,118,142,.3);
+      color: var(--red, #f7768e); font-family: var(--font-code); font-size: 12px;
+    }
   </style>
 </head>
 <body>
@@ -827,10 +1560,12 @@
     <!-- Tab bar + code overlay header -->
     <div id="ctx-bar">
       <!-- persistent tabs -->
-      <button class="ctx-tab active" id="tab-arch">⬡ Architecture</button>
-      <button class="ctx-tab" id="tab-system">◎ System</button>
+      <button class="ctx-tab active" id="tab-arch">⬡ File Structure</button>
+      <button class="ctx-tab" id="tab-system">◎ Architecture</button>
+      <button class="ctx-tab" id="tab-system-flow">↗ Flow</button>
       <!-- trace tab injected by JS when a trace result arrives -->
       <!-- arch toolbar, right-aligned, hidden when not on arch -->
+      <button id="onboarding-trigger-btn" class="ctx-onboarding-trigger" title="Generate / open onboarding docs as tabs">+ Onboarding Docs</button>
     </div>
 
     <!-- Layer: architecture (default) -->
@@ -845,9 +1580,16 @@
       <svg id="arch-svg"></svg>
     </div>
 
-    <!-- Layer: system architecture (logical components) -->
+    <!-- Layer: system architecture (logical components, D3) -->
     <div class="canvas-layer" id="layer-system">
+      <div id="system-arch-banner" hidden>
+        <div id="system-arch-pattern"></div>
+        <div id="system-arch-style"></div>
+        <div id="system-arch-summary"></div>
+      </div>
       <div id="system-toolbar">
+        <button class="arch-btn" id="system-back-btn" hidden>← Overview</button>
+        <span id="system-breadcrumb" hidden></span>
         <span id="system-status"></span>
         <button class="arch-btn" id="system-regen-btn">Regenerate</button>
       </div>
@@ -863,9 +1605,54 @@
           </marker>
         </defs>
       </svg>
+      <div id="system-legend" hidden></div>
       <div id="system-overlay">
         <div class="spin"></div>
         <div id="system-overlay-text">Analyzing system architecture…</div>
+        <div class="progress-feed" id="system-progress-feed" hidden>
+          <div class="progress-feed-history"></div>
+          <div class="progress-feed-current"></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Layer: system flow architecture (Mermaid) -->
+    <div class="canvas-layer" id="layer-system-flow">
+      <div id="flow-arch-banner" hidden>
+        <div id="flow-arch-pattern"></div>
+        <div id="flow-arch-style"></div>
+        <div id="flow-arch-summary"></div>
+      </div>
+      <div id="flow-toolbar">
+        <button class="arch-btn" id="flow-back-btn" hidden>← Overview</button>
+        <span id="flow-breadcrumb" hidden></span>
+        <span id="flow-status"></span>
+        <button class="arch-btn" id="flow-regen-btn">Regenerate</button>
+      </div>
+      <div id="flow-mermaid"></div>
+      <div id="flow-legend" class="collapsed" hidden>
+        <button class="flow-legend-toggle" type="button" aria-label="Toggle legend">
+          <span class="flow-legend-dot"></span>Legend
+        </button>
+        <div class="flow-legend-body">
+          <div class="flow-legend-section">
+            <div class="flow-legend-title">Components</div>
+            <div id="flow-legend-kinds"></div>
+          </div>
+          <div class="flow-legend-section">
+            <div class="flow-legend-title">Edges</div>
+            <div class="flow-legend-row"><span class="legend-line legend-line-sync"></span><span class="legend-name">sync</span></div>
+            <div class="flow-legend-row"><span class="legend-line legend-line-async"></span><span class="legend-name">async</span></div>
+          </div>
+        </div>
+      </div>
+      <div id="flow-overlay">
+        <div class="spin"></div>
+        <div id="flow-overlay-text">Loading system flow…</div>
+        <div class="progress-feed" id="flow-progress-feed" hidden>
+          <div class="progress-feed-history"></div>
+          <div class="progress-feed-current"></div>
+        </div>
       </div>
     </div>
 
@@ -885,6 +1672,45 @@
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
+<script>
+  // Initialize Mermaid once for the System Flow tab. `startOnLoad: false`
+  // because we render on demand; `securityLevel: 'loose'` is fine — diagram
+  // source comes from our own backend, not user input.
+  // The custom theme matches the surrounding dark UI: cyan/violet accents
+  // on rounded translucent nodes, dashed subgraph outlines.
+  if (typeof mermaid !== "undefined") {
+    mermaid.initialize({
+      startOnLoad: false,
+      theme: "base",
+      securityLevel: "loose",
+      flowchart: {
+        curve: "basis",
+        htmlLabels: true,
+        useMaxWidth: true,
+        nodeSpacing: 70,
+        rankSpacing: 90,
+        padding: 16,
+      },
+      themeVariables: {
+        fontFamily: "Inter, ui-sans-serif, system-ui, -apple-system, Segoe UI, sans-serif",
+        primaryColor: "#1f1f2e",
+        primaryTextColor: "#e8e9f3",
+        primaryBorderColor: "#7aa2f7",
+        secondaryColor: "#2a2540",
+        tertiaryColor: "#1a1a26",
+        lineColor: "#6c7086",
+        edgeLabelBackground: "#16161e",
+        clusterBkg: "rgba(255,255,255,0.015)",
+        clusterBorder: "rgba(255,255,255,0.14)",
+        nodeBorder: "#7aa2f7",
+        mainBkg: "#1f1f2e",
+        textColor: "#e8e9f3",
+      },
+    });
+  }
+</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/prism.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/plugins/autoloader/prism-autoloader.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/components/prism-python.min.js"></script>
@@ -978,15 +1804,22 @@ function activateTab(name) {
   if (tab) tab.classList.add("active");
 
   document.querySelectorAll(".canvas-layer").forEach(l => l.classList.remove("active"));
-  document.getElementById(`layer-${name}`).classList.add("active");
+  // The new "system-flow" tab maps to layer id "system-flow" too.
+  const layer = document.getElementById(`layer-${name}`);
+  if (layer) layer.classList.add("active");
   currentLayer = name;
 
   document.getElementById("arch-toolbar").style.display = name === "arch" ? "flex" : "none";
   const sysTb = document.getElementById("system-toolbar");
   if (sysTb) sysTb.style.display = name === "system" ? "flex" : "none";
+  const flowTb = document.getElementById("flow-toolbar");
+  if (flowTb) flowTb.style.display = name === "system-flow" ? "flex" : "none";
 
   if (name === "system" && window.__systemDiagram && REPO_ID) {
     window.__systemDiagram.load(REPO_ID);
+  }
+  if (name === "system-flow" && window.__systemFlow && REPO_ID) {
+    window.__systemFlow.load(REPO_ID);
   }
 }
 
@@ -1020,6 +1853,7 @@ function ensureTab(id, label, icon) {
 
 document.getElementById("tab-arch").addEventListener("click", () => activateTab("arch"));
 document.getElementById("tab-system").addEventListener("click", () => activateTab("system"));
+document.getElementById("tab-system-flow").addEventListener("click", () => activateTab("system-flow"));
 
 // ── Code viewer ────────────────────────────────────────────────────────────────
 
@@ -2386,6 +3220,31 @@ function initArch(treeData) {
 
   const root = d3.hierarchy(treeData);
   root.x0 = H / 2; root.y0 = 0;
+
+  // Large repos: hide all file leaves on first render so only the folder
+  // skeleton is visible. Files stay reachable via per-folder click or
+  // "Expand all". Threshold is empirical — small repos still get the
+  // friendly mixed view.
+  const _fileCount = root.descendants().reduce(
+    (n, d) => n + (d.data.type === "file" ? 1 : 0), 0);
+  const BIG_REPO_FILES = 300;
+  if (_fileCount > BIG_REPO_FILES) {
+    root.each(d => {
+      if (!d.children) return;
+      const folderKids = d.children.filter(c => c.data.type === "folder");
+      const fileKids = d.children.filter(c => c.data.type === "file");
+      if (folderKids.length && fileKids.length) {
+        // Mixed dir: show folders, stash files until the user clicks.
+        d.children = folderKids;
+        d._stashedFiles = fileKids;
+      } else if (fileKids.length && !folderKids.length && d.depth > 0) {
+        // File-only dir below the root: collapse it fully.
+        d._children = d.children;
+        d.children = null;
+      }
+    });
+  }
+
   // Collapse depth ≥ 2 on load — keep top-level folders visible
   root.descendants().forEach(d => {
     if (d.depth >= 2 && d.children) { d._children = d.children; d.children = null; }
@@ -2460,8 +3319,15 @@ function initArch(treeData) {
           }
           return;
         }
-        if (d.children) { d._children = d.children; d.children = null; }
-        else { d.children = d._children; d._children = null; }
+        if (d._stashedFiles && d._stashedFiles.length) {
+          // Big-repo mode: first click on a mixed folder reveals its files.
+          d.children = (d.children || []).concat(d._stashedFiles);
+          d._stashedFiles = null;
+        } else if (d.children) {
+          d._children = d.children; d.children = null;
+        } else {
+          d.children = d._children; d._children = null;
+        }
         update(d);
       });
     enter.append("title");
@@ -2476,9 +3342,11 @@ function initArch(treeData) {
       return inTraceMode ? `Trace impact of ${d.data.id}` : d.data.id;
     });
     m.transition().duration(220).attr("transform", d => `translate(${d.y},${d.x})`);
-    m.select("circle").attr("fill", d =>
-      d.data.type === "folder" ? (d.children ? "#6B7280" : "#374151") : (LANG_COLOR[d.data.language] || LANG_COLOR.unknown)
-    )
+    m.select("circle").attr("fill", d => {
+      if (d.data.type !== "folder") return LANG_COLOR[d.data.language] || LANG_COLOR.unknown;
+      const hasStashed = d._stashedFiles && d._stashedFiles.length;
+      return (d.children && !hasStashed) ? "#6B7280" : "#374151";
+    })
       .attr("r", d => (q && d.data.name.toLowerCase().includes(q)) ? 7 : 5)
       .attr("stroke", d => (q && d.data.name.toLowerCase().includes(q)) ? "var(--cyan)" : "rgba(255,255,255,0.1)")
       .attr("stroke-width", d => (q && d.data.name.toLowerCase().includes(q)) ? 2 : 1);
@@ -2531,6 +3399,10 @@ function initArch(treeData) {
   window.archExpandAll = () => {
     function expandAll(d) {
       if (d._children) { d.children = d._children; d._children = null; }
+      if (d._stashedFiles && d._stashedFiles.length) {
+        d.children = (d.children || []).concat(d._stashedFiles);
+        d._stashedFiles = null;
+      }
       if (d.children) d.children.forEach(expandAll);
     }
     expandAll(root);
@@ -2563,6 +3435,29 @@ function initArch(treeData) {
   };
 
   // ── Trace highlight API (consumed by Trace chat mode) ────────────────────
+  function _normFileId(p) {
+    if (!p) return null;
+    return String(p).trim().replace(/\\/g, "/").replace(/^\.\//, "").replace(/^\/+/, "");
+  }
+
+  function _allFileIds() {
+    const ids = new Set();
+    root.each(d => {
+      if (d.data.type === "file" && d.data.id) ids.add(d.data.id);
+    });
+    return ids;
+  }
+
+  function _resolveToExistingFileId(p, fileIds) {
+    const norm = _normFileId(p);
+    if (!norm) return null;
+    if (fileIds.has(norm)) return norm;
+    for (const id of fileIds) {
+      if (norm.endsWith("/" + id) || id.endsWith("/" + norm)) return id;
+    }
+    return null;
+  }
+
   function _expandAncestorsOf(targetIds) {
     if (!targetIds || !targetIds.size) return;
     root.each(d => {
@@ -2577,14 +3472,30 @@ function initArch(treeData) {
   }
 
   window.applyTraceHighlight = ({ origin, primaryPath, relatedFiles } = {}) => {
-    _traceHighlight.origin = origin || null;
+    // Persist requested highlight so a later tree rebuild can re-apply it.
+    window.__traceHighlightState = {
+      origin: origin || null,
+      primaryPath: Array.isArray(primaryPath) ? primaryPath : [],
+      relatedFiles: Array.isArray(relatedFiles) ? relatedFiles : [],
+    };
+
+    const fileIds = _allFileIds();
+    const resolvedOrigin = _resolveToExistingFileId(origin, fileIds) || _normFileId(origin);
+    const resolvedPrimary = (primaryPath || [])
+      .map(p => _resolveToExistingFileId(p, fileIds) || _normFileId(p))
+      .filter(Boolean);
+    const resolvedRelated = (relatedFiles || [])
+      .map(p => _resolveToExistingFileId(p, fileIds) || _normFileId(p))
+      .filter(Boolean);
+
+    _traceHighlight.origin = resolvedOrigin || null;
     _traceHighlight.pathSet = new Set(
-      (primaryPath || []).filter(p => p && p !== origin)
+      resolvedPrimary.filter(p => p && p !== resolvedOrigin)
     );
     const primarySet = new Set(_traceHighlight.pathSet);
-    if (origin) primarySet.add(origin);
+    if (resolvedOrigin) primarySet.add(resolvedOrigin);
     _traceHighlight.relatedSet = new Set(
-      (relatedFiles || []).filter(p => p && !primarySet.has(p))
+      resolvedRelated.filter(p => p && !primarySet.has(p))
     );
     const visibleTargets = new Set([
       ...primarySet,
@@ -2596,6 +3507,7 @@ function initArch(treeData) {
   };
 
   window.clearTraceHighlight = () => {
+    window.__traceHighlightState = null;
     _traceHighlight.origin = null;
     _traceHighlight.pathSet = new Set();
     _traceHighlight.relatedSet = new Set();
@@ -2605,6 +3517,12 @@ function initArch(treeData) {
   // Allow other code (e.g. mode switching) to ask the architecture view to
   // refresh tooltips, cursor states, etc. without modifying highlight state.
   window.archUpdate = () => update(root);
+
+  // Re-apply pending trace highlight after tree rebuild (placeholder tree ->
+  // real file tree), so related files are still expanded/highlighted.
+  if (window.__traceHighlightState) {
+    window.applyTraceHighlight(window.__traceHighlightState);
+  }
 }
 
 // Start with an empty placeholder, then load real file tree
@@ -2819,6 +3737,157 @@ async function openSystemZoomPanel(componentId) {
   let _sysZoom = null;
   let _stepToken = 0;  // increments on every clearStep/setActiveStep so old animation loops exit
 
+  // Hierarchical drill-down state. When the loaded overview is hierarchical,
+  // _overviewData holds the original {components, edges, ...} so backToOverview
+  // can restore it without a re-fetch. _currentLevel toggles between "overview"
+  // and "subsystem".
+  let _overviewData = null;
+  let _currentLevel = "overview";
+  let _currentSubsystemId = null;
+  let _statusPollTimer = null;
+  let _activeRepoId = null;
+
+  // Hover-driven tool fan-out: expand on mouseenter, collapse on mouseleave
+  // (with a small delay so the user can move the cursor onto the orbiting
+  // chips without triggering a flicker collapse).
+  let _expandedId = null;
+  let _expandedDatum = null;
+  let _hoverEnterTimer = null;
+  let _hoverLeaveTimer = null;
+  const _HOVER_ENTER_DELAY_MS = 80;
+  const _HOVER_LEAVE_DELAY_MS = 220;
+
+  // Distance from the rect center along angle θ to where it crosses the rect
+  // edge — keeps the orbiting chip connectors anchored to the card outline at
+  // a uniform offset regardless of card width/height.
+  function _rectExitDist(W, H, theta) {
+    const c = Math.cos(theta), s = Math.sin(theta);
+    const tx = Math.abs(c) > 1e-6 ? Math.abs((W / 2) / c) : Infinity;
+    const ty = Math.abs(s) > 1e-6 ? Math.abs((H / 2) / s) : Infinity;
+    return Math.min(tx, ty);
+  }
+
+  function _expandTools(d) {
+    if (!d || !Array.isArray(d.tech) || d.tech.length === 0) return;
+    if (_expandedId === d.id) return;  // already showing this one
+    _collapseTools();
+    if (!_sysNodes) return;
+    const nodeSel = _sysNodes.filter(nd => nd && nd.id === d.id);
+    if (nodeSel.empty()) return;
+
+    // Layout is static; positions are already pinned. Re-affirm fx/fy in
+    // case this node was dragged previously.
+    d.fx = d.x;
+    d.fy = d.y;
+
+    nodeSel.classed("expanded", true);
+    nodeSel.raise();  // bring above other nodes so chips don't get clipped
+    const accent = KIND_COLOR[d.kind] || "#9aa0b4";
+    const cardW = d._w || 150;
+    const cardH = d._h || 56;
+
+    // Layer is appended INSIDE the node group → it inherits transforms from
+    // the simulation tick, no manual position sync needed.
+    const layer = nodeSel.append("g")
+      .attr("class", "system-expand-layer")
+      .attr("data-parent", d.id)
+      .attr("opacity", 0)
+      .attr("pointer-events", "none");  // don't fight node hover
+
+    const tech = d.tech.slice(0, 10);
+    const N = tech.length;
+
+    // Cheap text-width measurement so chips fit their content.
+    const measureCtx = document.createElement("canvas").getContext("2d");
+    const measure = (t) => {
+      if (!measureCtx) return String(t).length * 7;
+      measureCtx.font = "500 10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+      return measureCtx.measureText(String(t)).width;
+    };
+
+    tech.forEach((t, i) => {
+      // Spread evenly around a full circle so the orbit reads "this component
+      // is composed of these tools."
+      const angle = -Math.PI / 2 + (i / N) * (2 * Math.PI);
+      const exit = _rectExitDist(cardW, cardH, angle);
+      const dist = exit + 38;
+      const px = Math.cos(angle) * dist;
+      const py = Math.sin(angle) * dist;
+      const startX = Math.cos(angle) * exit;
+      const startY = Math.sin(angle) * exit;
+
+      layer.append("line")
+        .attr("class", "system-expand-link")
+        .attr("x1", startX).attr("y1", startY)
+        .attr("x2", px).attr("y2", py)
+        .attr("stroke", accent);
+
+      const tw = measure(t);
+      const w = Math.max(46, Math.ceil(tw) + 18);
+      const h = 22;
+
+      const chip = layer.append("g")
+        .attr("class", "system-expand-chip")
+        .attr("transform", `translate(${px},${py})`);
+      chip.append("rect")
+        .attr("x", -w / 2).attr("y", -h / 2)
+        .attr("width", w).attr("height", h)
+        .attr("rx", h / 2).attr("ry", h / 2)
+        .attr("fill", "rgba(22,22,30,0.96)")
+        .attr("stroke", accent)
+        .attr("stroke-width", 1);
+      chip.append("text")
+        .attr("text-anchor", "middle")
+        .attr("dominant-baseline", "central")
+        .attr("fill", "#e4e4f0")
+        .text(String(t));
+    });
+
+    layer.transition().duration(220).attr("opacity", 1);
+    _expandedId = d.id;
+    _expandedDatum = d;
+  }
+
+  function _collapseTools() {
+    if (!_sysG) return;
+    _sysG.selectAll(".system-expand-layer")
+      .interrupt()
+      .transition().duration(140)
+      .attr("opacity", 0)
+      .remove();
+    if (_sysNodes) _sysNodes.classed("expanded", false);
+    if (_expandedDatum) {
+      _expandedDatum.fx = null;
+      _expandedDatum.fy = null;
+    }
+    _expandedId = null;
+    _expandedDatum = null;
+  }
+
+  function _scheduleExpand(d) {
+    if (_hoverLeaveTimer) { clearTimeout(_hoverLeaveTimer); _hoverLeaveTimer = null; }
+    if (_expandedId === d.id) return;
+    if (_hoverEnterTimer) clearTimeout(_hoverEnterTimer);
+    // Pin the entered node immediately so it can't shift during the hover
+    // delay. Without this, even a half-pixel of residual velocity from the
+    // settle pass makes the cursor lose the target.
+    if (typeof d.x === "number") { d.fx = d.x; d.fy = d.y; }
+    _hoverEnterTimer = setTimeout(() => { _hoverEnterTimer = null; _expandTools(d); }, _HOVER_ENTER_DELAY_MS);
+  }
+
+  function _scheduleCollapse() {
+    if (_hoverEnterTimer) { clearTimeout(_hoverEnterTimer); _hoverEnterTimer = null; }
+    if (_hoverLeaveTimer) clearTimeout(_hoverLeaveTimer);
+    _hoverLeaveTimer = setTimeout(() => { _hoverLeaveTimer = null; _collapseTools(); }, _HOVER_LEAVE_DELAY_MS);
+  }
+
+  // Live progress event polling for the System tab overlay. Mirrors the
+  // Flow tab's poller — both tabs share the same backend event stream
+  // (it's the System overview generation that's actually slow).
+  let _sysEventsTimer = null;
+  let _sysEventsSeq = 0;
+  const _SYS_EVENT_HISTORY = 4;
+
   function showOverlay(text, isError, raw) {
     const el = document.getElementById("system-overlay");
     const txt = document.getElementById("system-overlay-text");
@@ -2833,17 +3902,95 @@ async function openSystemZoomPanel(componentId) {
       pre.textContent = raw;
       txt.appendChild(pre);
     }
+    if (isError) _resetSysProgressFeed();
   }
 
   function hideOverlay() {
     document.getElementById("system-overlay").classList.remove("visible");
+    _resetSysProgressFeed();
+  }
+
+  function _resetSysProgressFeed() {
+    const feed = document.getElementById("system-progress-feed");
+    if (!feed) return;
+    feed.hidden = true;
+    feed.querySelector(".progress-feed-current").textContent = "";
+    feed.querySelector(".progress-feed-history").innerHTML = "";
+  }
+
+  function _appendSysProgressEvent(ev) {
+    const feed = document.getElementById("system-progress-feed");
+    if (!feed) return;
+    feed.hidden = false;
+    const cur = feed.querySelector(".progress-feed-current");
+    const hist = feed.querySelector(".progress-feed-history");
+    if (cur.textContent) {
+      const old = document.createElement("div");
+      old.textContent = cur.textContent;
+      if (cur.classList.contains("kind-error")) old.classList.add("kind-error");
+      hist.appendChild(old);
+      while (hist.children.length > _SYS_EVENT_HISTORY) {
+        hist.removeChild(hist.firstElementChild);
+      }
+    }
+    cur.textContent = ev.message || ev.kind || "";
+    cur.classList.toggle("kind-error", String(ev.kind || "").includes("error"));
+    cur.style.animation = "none";
+    void cur.offsetWidth;
+    cur.style.animation = "";
+  }
+
+  function _stopSysEventsPoll() {
+    if (_sysEventsTimer) {
+      clearTimeout(_sysEventsTimer);
+      _sysEventsTimer = null;
+    }
+  }
+
+  async function _pollSysEventsOnce() {
+    if (!_activeRepoId) return false;
+    try {
+      // The /system_flow/.../events endpoint is the canonical event stream
+      // for both tabs (events come from the System overview generator that
+      // both tabs share). Re-using it avoids a parallel endpoint.
+      const url = `${API}/system_flow/${encodeURIComponent(_activeRepoId)}` +
+                  `/events?since=${_sysEventsSeq}`;
+      const r = await fetch(url);
+      if (!r.ok) return false;
+      const data = await r.json();
+      const events = data.events || [];
+      events.forEach(ev => {
+        if (typeof ev.seq === "number") _sysEventsSeq = ev.seq;
+        _appendSysProgressEvent(ev);
+      });
+      return true;
+    } catch (_) { return false; }
+  }
+
+  function _startSysEventsPoll() {
+    _stopSysEventsPoll();
+    const tick = async () => {
+      await _pollSysEventsOnce();
+      const overlayVisible = document.getElementById("system-overlay")
+        ?.classList.contains("visible");
+      const stillFanningOut = !!_statusPollTimer;
+      if (overlayVisible || stillFanningOut) {
+        _sysEventsTimer = setTimeout(tick, 700);
+      } else {
+        _sysEventsTimer = null;
+      }
+    };
+    _sysEventsTimer = setTimeout(tick, 0);
   }
 
   async function load(repoId, opts = {}) {
     if (_sysLoaded && !opts.force) return;
     if (_sysLoading) return;
     _sysLoading = true;
+    _activeRepoId = repoId;
+    _sysEventsSeq = 0;
     showOverlay("Analyzing system architecture…", false);
+    _startSysEventsPoll();
     try {
       const url = opts.force
         ? `${API}/system/${encodeURIComponent(repoId)}/regenerate`
@@ -2858,9 +4005,14 @@ async function openSystemZoomPanel(componentId) {
         return;
       }
       _sysData = data;
+      _overviewData = data.hierarchical ? data : null;
+      _currentLevel = "overview";
+      _currentSubsystemId = null;
       _sysLoaded = true;
       _render();
+      _updateBreadcrumb();
       hideOverlay();
+      _startStatusPollIfNeeded();
     } catch (err) {
       showOverlay(String(err.message || err), true);
     } finally {
@@ -2868,10 +4020,166 @@ async function openSystemZoomPanel(componentId) {
     }
   }
 
+  // ── Hierarchical drill-down ──────────────────────────────────────────────
+
+  function _updateBreadcrumb() {
+    const back = document.getElementById("system-back-btn");
+    const crumb = document.getElementById("system-breadcrumb");
+    if (!back || !crumb) return;
+    if (_currentLevel === "subsystem" && _currentSubsystemId && _overviewData) {
+      const s = (_overviewData.components || []).find(c => c.id === _currentSubsystemId);
+      crumb.textContent = "› " + (s?.label || _currentSubsystemId);
+      crumb.hidden = false;
+      back.hidden = false;
+    } else {
+      crumb.textContent = "";
+      crumb.hidden = true;
+      back.hidden = true;
+    }
+  }
+
+  function _stopStatusPoll() {
+    if (_statusPollTimer) {
+      clearInterval(_statusPollTimer);
+      _statusPollTimer = null;
+    }
+  }
+
+  function _startStatusPollIfNeeded() {
+    _stopStatusPoll();
+    if (!_overviewData || _currentLevel !== "overview") return;
+    const subs = (_overviewData.components || []).filter(c => c.is_subsystem);
+    if (subs.length === 0) return;
+    const anyPending = subs.some(s => (s.subsystem_status || "pending") !== "done");
+    if (!anyPending) return;
+
+    _statusPollTimer = setInterval(async () => {
+      if (!_activeRepoId) { _stopStatusPoll(); return; }
+      try {
+        const r = await fetch(`${API}/system/${encodeURIComponent(_activeRepoId)}/subsystems/status`);
+        if (!r.ok) return;
+        const data = await r.json();
+        if (!data.hierarchical || !Array.isArray(data.subsystems)) {
+          _stopStatusPoll();
+          return;
+        }
+        const byId = new Map(data.subsystems.map(s => [s.id, s]));
+        let stillPending = false;
+        (_overviewData.components || []).forEach(c => {
+          if (!c.is_subsystem) return;
+          const upd = byId.get(c.id);
+          if (!upd) return;
+          c.subsystem_status = upd.status;
+          if (upd.error) c.subsystem_error = upd.error;
+          if (upd.status !== "done") stillPending = true;
+        });
+        // Cheap update: just patch each subsystem node's status text rather
+        // than re-running the whole D3 render (which would lose layout state).
+        if (_currentLevel === "overview" && _sysSvg) {
+          _sysSvg.selectAll(".system-node.is-subsystem").each(function(d) {
+            const upd = byId.get(d.id);
+            if (!upd) return;
+            const wasDone = d.subsystem_status === "done";
+            d.subsystem_status = upd.status;
+            const sel = d3.select(this).select(".system-node-status");
+            if (!sel.empty()) {
+              sel.text(_subsystemStatusLabel(upd.status))
+                 .attr("class", `system-node-status status-${upd.status}`);
+            }
+            // Pop-in: when a subsystem flips to "done" since the last poll,
+            // pulse the node so the diagram appears to fill in live. Class
+            // toggle is reset after the keyframe duration.
+            if (!wasDone && upd.status === "done") {
+              const node = d3.select(this);
+              node.classed("just-ready", false);
+              this.getBoundingClientRect();  // force reflow to restart animation
+              node.classed("just-ready", true);
+              setTimeout(() => node.classed("just-ready", false), 1700);
+            }
+          });
+        }
+        if (!stillPending) _stopStatusPoll();
+      } catch (_) { /* ignore */ }
+    }, 2500);
+  }
+
+  function _subsystemStatusLabel(status) {
+    if (status === "done")    return "● ready · click to drill in";
+    if (status === "running") return "◌ generating…";
+    if (status === "error")   return "⚠ error";
+    return "◌ pending…";
+  }
+
+  async function _drillIntoSubsystem(subsystemId) {
+    if (!_activeRepoId || !_overviewData) return;
+    showOverlay("Loading subsystem detail…", false);
+    _stopStatusPoll();
+
+    const url = `${API}/system/${encodeURIComponent(_activeRepoId)}/subsystem/${encodeURIComponent(subsystemId)}`;
+    const POLL_MS = 2000;
+    const MAX_WAIT_MS = 180000;
+    const started = Date.now();
+
+    try {
+      while (true) {
+        const res = await fetch(url);
+        if (res.status === 200) {
+          const data = await res.json();
+          _currentLevel = "subsystem";
+          _currentSubsystemId = subsystemId;
+          _sysData = {
+            ...(_overviewData.architecture ? { architecture: _overviewData.architecture } : {}),
+            components: data.components || [],
+            edges: data.edges || [],
+          };
+          _render();
+          _updateBreadcrumb();
+          hideOverlay();
+          return;
+        }
+        if (res.status === 202) {
+          if (Date.now() - started > MAX_WAIT_MS) {
+            showOverlay("Subsystem detail is taking longer than expected. Try again in a moment.", true);
+            return;
+          }
+          await new Promise(r => setTimeout(r, POLL_MS));
+          continue;
+        }
+        const data = await res.json().catch(() => ({}));
+        const detail = data.detail || data;
+        const msg = typeof detail === "string"
+          ? detail
+          : (detail && detail.message) || (detail && detail.error) || "Failed to load subsystem";
+        showOverlay(msg, true, detail && detail.raw ? detail.raw : null);
+        // Resume polling so the user sees the subsystem flip to "ready"
+        // once it eventually finishes generating in the background.
+        _startStatusPollIfNeeded();
+        return;
+      }
+    } catch (err) {
+      showOverlay(String(err.message || err), true);
+      _startStatusPollIfNeeded();
+    }
+  }
+
+  function backToOverview() {
+    if (!_overviewData) return;
+    _sysData = _overviewData;
+    _currentLevel = "overview";
+    _currentSubsystemId = null;
+    _render();
+    _updateBreadcrumb();
+    _startStatusPollIfNeeded();
+  }
+
   function _render() {
     const container = document.getElementById("layer-system");
     const W = container.clientWidth  || 900;
     const H = container.clientHeight || 620;
+
+    // Stop the previous simulation so it doesn't keep ticking against the
+    // detached DOM (we re-render on overview/subsystem switches).
+    if (_sysSim) { _sysSim.stop(); _sysSim.on("tick", null); _sysSim = null; }
 
     _sysSvg = d3.select("#system-svg").attr("viewBox", [0, 0, W, H]);
     // Clear any previous render but keep the <defs> (arrow markers)
@@ -2891,27 +4199,16 @@ async function openSystemZoomPanel(componentId) {
     document.getElementById("system-status").textContent =
       `${components.length} components · ${edges.length} edges`;
 
-    // Seed positions using kind so layout is more readable. Spread nodes
-    // across more of the vertical space so we don't start with stacks of 2-3
-    // components on top of each other.
-    const LANES = { ui: 0.12, service: 0.5, cache: 0.6, queue: 0.65, worker: 0.55, database: 0.88, external: 0.88 };
-    const n = Math.max(components.length, 1);
+    // Seed positions in a circle so the simulation has somewhere to start.
+    // Real positions get computed by the simulation below.
+    const N = components.length;
+    const cx = W / 2, cy = H / 2;
+    const seedR = Math.min(W, H) * 0.32;
     components.forEach((c, i) => {
-      const laneX = (LANES[c.kind] ?? 0.5) * W;
-      c.x = laneX + (Math.random() - 0.5) * 60;
-      c.y = H * (0.12 + (i / n) * 0.76) + (Math.random() - 0.5) * 50;
+      const a = (i / Math.max(N, 1)) * Math.PI * 2;
+      c.x = cx + Math.cos(a) * seedR;
+      c.y = cy + Math.sin(a) * seedR;
     });
-
-    // Force simulation — spacings tuned so the dormant graph breathes rather
-    // than clumping. Weaker lane pull + stronger repulsion + bigger collide
-    // radius = components don't sit on top of each other.
-    _sysSim = d3.forceSimulation(components)
-      .force("link", d3.forceLink(edges).id(d => d.id).distance(230).strength(0.35))
-      .force("charge", d3.forceManyBody().strength(-1400))
-      .force("collide", d3.forceCollide().radius(d => Math.max((d._w || 140) / 2, 60) + 24))
-      .force("x", d3.forceX(c => (LANES[c.kind] ?? 0.5) * W).strength(0.12))
-      .force("y", d3.forceY(H / 2).strength(0.03))
-      .alphaDecay(0.028);
 
     // Edges layer — each edge is a group containing a wide invisible hit path,
     // the visible arc, and its label. Grouping lets CSS show the label on
@@ -2939,17 +4236,44 @@ async function openSystemZoomPanel(componentId) {
     const nodeLayer = _sysG.append("g").attr("class", "system-nodes");
     _sysNodes = nodeLayer.selectAll("g").data(components).enter()
       .append("g")
-      .attr("class", "system-node")
+      .attr("class", d => "system-node" + (d.is_subsystem ? " is-subsystem" : ""))
       .attr("data-id", d => d.id)
       .call(d3.drag()
         .clickDistance(4)
-        .on("start", (e, d) => { if (!e.active) _sysSim.alphaTarget(0.3).restart(); d.fx = d.x; d.fy = d.y; })
-        .on("drag",  (e, d) => { d.fx = e.x; d.fy = e.y; })
-        .on("end",   (e, d) => { if (!e.active) _sysSim.alphaTarget(0); d.fx = null; d.fy = null; })
+        .on("start", (e, d) => {
+          // Don't unpin/energize on plain clicks — wait until the user
+          // actually drags so a quick click doesn't shimmer the whole graph.
+          d.fx = d.x; d.fy = d.y;
+        })
+        .on("drag",  (e, d) => {
+          if (!d.__dragging) {
+            d.__dragging = true;
+            // First real drag movement: unpin neighbors so they flex around
+            // the dragged node, and re-energize the simulation.
+            components.forEach(n => { if (n !== d) { n.fx = null; n.fy = null; } });
+            _sysSim.alphaTarget(0.25).restart();
+          }
+          d.fx = e.x; d.fy = e.y;
+        })
+        .on("end",   (e, d) => {
+          if (d.__dragging) {
+            d.__dragging = false;
+            // Re-pin everything where it ended up so the graph stops moving
+            // and hover stays reliable.
+            components.forEach(n => { n.fx = n.x; n.fy = n.y; });
+            _sysSim.alphaTarget(0);
+          }
+        })
       )
+      .on("mouseenter", (e, d) => _scheduleExpand(d))
+      .on("mouseleave", () => _scheduleCollapse())
       .on("click", (e, d) => {
         e.stopPropagation();
-        openSystemZoomPanel(d.id);
+        if (d.is_subsystem) {
+          _drillIntoSubsystem(d.id);
+        } else {
+          openSystemZoomPanel(d.id);
+        }
       });
 
     _sysNodes.append("rect")
@@ -2971,20 +4295,75 @@ async function openSystemZoomPanel(componentId) {
       .attr("text-anchor", "middle")
       .text(d => d.kind || "");
 
-    // Size each rect to fit its label
+    // Subsystem-only: status line below the kind label so the user can see
+    // whether the detail is ready, generating, or failed.
+    _sysNodes.filter(d => d.is_subsystem)
+      .append("text")
+      .attr("class", d => `system-node-status status-${d.subsystem_status || "pending"}`)
+      .attr("x", 0).attr("y", 28)
+      .attr("text-anchor", "middle")
+      .text(d => _subsystemStatusLabel(d.subsystem_status || "pending"));
+
+    // Size each rect to fit its label. Subsystem cards are taller because
+    // they carry an extra status line.
     _sysNodes.each(function(d) {
       const g = d3.select(this);
       const labelNode = g.select(".system-node-label").node();
       const bbox = labelNode.getBBox();
-      const w = Math.max(120, bbox.width + 28);
-      const h = 42;
+      const w = Math.max(d.is_subsystem ? 200 : 120, bbox.width + 28);
+      const h = d.is_subsystem ? 58 : 42;
       g.select("rect")
         .attr("x", -w / 2).attr("y", -h / 2)
         .attr("width", w).attr("height", h);
       d._w = w; d._h = h;
+      d._r = Math.hypot(w, h) / 2;
     });
 
-    _sysSim.on("tick", () => {
+    // Now that every node has its real measured size, run the force layout.
+    // Doing it in this order means collision uses the actual rect footprint
+    // and overlaps can't sneak in from font-metric rounding.
+    _sysSim = d3.forceSimulation(components)
+      .force("link", d3.forceLink(edges).id(d => d.id).distance(220).strength(0.3))
+      .force("charge", d3.forceManyBody().strength(-1600).distanceMax(1200))
+      .force("collide", d3.forceCollide().radius(d => d._r + 28).strength(1).iterations(4))
+      .force("center", d3.forceCenter(cx, cy).strength(0.04))
+      .velocityDecay(0.55)
+      .stop();
+
+    const TICKS = Math.ceil(Math.log(_sysSim.alphaMin()) / Math.log(1 - _sysSim.alphaDecay()));
+    for (let i = 0; i < TICKS; i++) _sysSim.tick();
+    // Collision-only post-pass — no other forces pulling nodes back together,
+    // so any residual overlap gets pushed apart cleanly.
+    const _settleSim = d3.forceSimulation(components)
+      .force("collide", d3.forceCollide().radius(d => d._r + 28).strength(1).iterations(12))
+      .alphaMin(0.02)
+      .stop();
+    for (let i = 0; i < 120; i++) _settleSim.tick();
+
+    // Fit the SVG viewBox to the settled layout so every component is
+    // visible from the start, regardless of how wide the web spread.
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    components.forEach(c => {
+      const hw = c._w / 2, hh = c._h / 2;
+      if (c.x - hw < minX) minX = c.x - hw;
+      if (c.y - hh < minY) minY = c.y - hh;
+      if (c.x + hw > maxX) maxX = c.x + hw;
+      if (c.y + hh > maxY) maxY = c.y + hh;
+    });
+    const VIEW_PAD = 60;
+    const vbW = Math.max(maxX - minX + VIEW_PAD * 2, W);
+    const vbH = Math.max(maxY - minY + VIEW_PAD * 2, H);
+    const vbX = (minX + maxX) / 2 - vbW / 2;
+    const vbY = (minY + maxY) / 2 - vbH / 2;
+    _sysSvg.attr("viewBox", [vbX, vbY, vbW, vbH]);
+
+    // Pin all nodes — the web is settled and stays put. Drag re-energizes
+    // the simulation; dropped nodes keep their fx/fy where placed.
+    components.forEach(c => { c.fx = c.x; c.fy = c.y; });
+    _sysSim.on("tick", () => _renderTick());
+    _renderTick();
+
+    function _renderTick() {
       const pathFor = d => {
         const sx = d.source.x, sy = d.source.y, tx = d.target.x, ty = d.target.y;
         const dx = tx - sx, dy = ty - sy;
@@ -2997,7 +4376,7 @@ async function openSystemZoomPanel(componentId) {
         .attr("x", d => (d.source.x + d.target.x) / 2)
         .attr("y", d => (d.source.y + d.target.y) / 2 - 4);
       _sysNodes.attr("transform", d => `translate(${d.x},${d.y})`);
-    });
+    }
   }
 
   function clearStep() {
@@ -3114,12 +4493,625 @@ async function openSystemZoomPanel(componentId) {
     resetZoom,
     getComponent,
     isLoaded: () => _sysLoaded,
-    reload: (repoId) => { _sysLoaded = false; _sysData = null; load(repoId, { force: true }); },
+    reload: (repoId) => {
+      _sysLoaded = false;
+      _sysData = null;
+      _overviewData = null;
+      _currentLevel = "overview";
+      _currentSubsystemId = null;
+      _stopStatusPoll();
+      load(repoId, { force: true });
+    },
+    backToOverview,
   };
 
   // "Regenerate" button bypasses the cache
   document.getElementById("system-regen-btn")?.addEventListener("click", () => {
     if (REPO_ID) window.__systemDiagram.reload(REPO_ID);
+  });
+
+  // "← Overview" button restores the cached overview without a re-fetch.
+  document.getElementById("system-back-btn")?.addEventListener("click", () => {
+    backToOverview();
+  });
+})();
+
+(function initSystemFlow() {
+  // Mermaid-based system flow architecture renderer.
+  //
+  // Sister tab to the D3 #layer-system view. Hits `/system_flow/{repo_id}`
+  // (agentic generator with tool exploration) and renders the resulting
+  // Mermaid `graph TD` block. The D3 view stays for narrative animations
+  // and component zoom; this view is a clean, pretty flowchart for learning
+  // the system at a glance.
+
+  let _flowData = null;
+  let _flowLoaded = false;
+  let _flowLoading = false;
+  let _renderToken = 0;
+
+  // Hierarchical drill-down state. _flowOverviewData holds the original
+  // top-level Mermaid + JSON so backToOverview can restore it without a
+  // re-fetch. _currentLevel toggles between "overview" and "subsystem".
+  let _flowOverviewData = null;
+  let _flowLevel = "overview";
+  let _flowSubsystemId = null;
+  let _flowStatusPollTimer = null;
+  let _flowActiveRepoId = null;
+
+  // Live progress event polling — drives the "watch the diagram build"
+  // overlay narration (option 1) and the subsystem pop-in animation
+  // (option 3). Runs while the overlay is visible AND while subsystems are
+  // still finishing in the background.
+  let _flowEventsTimer = null;
+  let _flowEventsSeq = 0;
+  const _FLOW_EVENT_HISTORY = 4;
+
+  function showOverlay(text, isError, raw) {
+    const el = document.getElementById("flow-overlay");
+    const txt = document.getElementById("flow-overlay-text");
+    if (!el || !txt) return;
+    el.classList.toggle("error", !!isError);
+    el.classList.add("visible");
+    txt.innerHTML = "";
+    const msg = document.createElement("div");
+    msg.textContent = text;
+    txt.appendChild(msg);
+    if (raw) {
+      const pre = document.createElement("pre");
+      pre.textContent = raw;
+      txt.appendChild(pre);
+    }
+    // Errors stop the live feed; reset to clean state. Successful loads
+    // hide the overlay entirely so we leave the feed alone here.
+    if (isError) _resetProgressFeed();
+  }
+
+  function hideOverlay() {
+    document.getElementById("flow-overlay")?.classList.remove("visible");
+    _resetProgressFeed();
+  }
+
+  function _resetProgressFeed() {
+    const feed = document.getElementById("flow-progress-feed");
+    if (!feed) return;
+    feed.hidden = true;
+    feed.querySelector(".progress-feed-current").textContent = "";
+    feed.querySelector(".progress-feed-history").innerHTML = "";
+  }
+
+  // Append one event line to the overlay's progress feed. Latest sits big
+  // on the bottom (column-reverse keeps the spinner above it); the last
+  // few historical lines fade above. Errors get a red tint.
+  function _appendProgressEvent(ev) {
+    const feed = document.getElementById("flow-progress-feed");
+    if (!feed) return;
+    feed.hidden = false;
+    const cur = feed.querySelector(".progress-feed-current");
+    const hist = feed.querySelector(".progress-feed-history");
+    // Move current → history before swapping in the new line.
+    if (cur.textContent) {
+      const old = document.createElement("div");
+      old.textContent = cur.textContent;
+      if (cur.classList.contains("kind-error")) old.classList.add("kind-error");
+      hist.appendChild(old);
+      while (hist.children.length > _FLOW_EVENT_HISTORY) {
+        hist.removeChild(hist.firstElementChild);
+      }
+    }
+    cur.textContent = ev.message || ev.kind || "";
+    cur.classList.toggle("kind-error", String(ev.kind || "").includes("error"));
+    // Replay the entry animation by toggling the class.
+    cur.style.animation = "none";
+    void cur.offsetWidth;
+    cur.style.animation = "";
+  }
+
+  function _stopFlowEventsPoll() {
+    if (_flowEventsTimer) {
+      clearTimeout(_flowEventsTimer);
+      _flowEventsTimer = null;
+    }
+  }
+
+  // Visual highlight when a subsystem finishes in the background. Finds the
+  // matching Mermaid node by its data-id (set by _attachNodeHandlers) and
+  // toggles a class that triggers the flow-subsystem-pop keyframe.
+  function _popInSubsystemNode(subsystemId) {
+    const node = document.querySelector(
+      `#flow-mermaid g.node[data-id="${CSS.escape(subsystemId)}"]`
+    );
+    if (!node) return;
+    node.classList.remove("just-ready");
+    void node.offsetWidth;  // restart the animation if it was already on
+    node.classList.add("just-ready");
+    setTimeout(() => node.classList.remove("just-ready"), 1700);
+  }
+
+  // Mirror subsystem.done events into the overview's _flowOverviewData so
+  // the next render / drill-down sees the up-to-date status. Cheap: we
+  // already keep a _flowOverviewData copy locally.
+  function _markSubsystemDone(subsystemId) {
+    if (!_flowOverviewData) return;
+    (_flowOverviewData.components || []).forEach(c => {
+      if (c.id === subsystemId) c.subsystem_status = "done";
+    });
+  }
+
+  async function _pollFlowEventsOnce() {
+    if (!_flowActiveRepoId) return false;
+    try {
+      const url = `${API}/system_flow/${encodeURIComponent(_flowActiveRepoId)}` +
+                  `/events?since=${_flowEventsSeq}`;
+      const r = await fetch(url);
+      if (!r.ok) return false;
+      const data = await r.json();
+      const events = data.events || [];
+      events.forEach(ev => {
+        if (typeof ev.seq === "number") _flowEventsSeq = ev.seq;
+        _appendProgressEvent(ev);
+        // Subsystem pop-in: when a fan-out job completes, highlight its
+        // node in the diagram (option 3 from the planning conversation).
+        if (ev.kind === "subsystem.done" && ev.subsystem_id) {
+          _markSubsystemDone(ev.subsystem_id);
+          _popInSubsystemNode(ev.subsystem_id);
+        }
+      });
+      return true;
+    } catch (_) { return false; }
+  }
+
+  // While the overlay is visible OR fan-out is still running, keep polling
+  // events at ~700ms. Stops automatically on overlay hide + fanout.done.
+  function _startFlowEventsPoll() {
+    _stopFlowEventsPoll();
+    const tick = async () => {
+      await _pollFlowEventsOnce();
+      const overlayVisible = document.getElementById("flow-overlay")
+        ?.classList.contains("visible");
+      const stillFanningOut = !!_flowStatusPollTimer;
+      if (overlayVisible || stillFanningOut) {
+        _flowEventsTimer = setTimeout(tick, 700);
+      } else {
+        _flowEventsTimer = null;
+      }
+    };
+    _flowEventsTimer = setTimeout(tick, 0);
+  }
+
+  async function load(repoId, opts = {}) {
+    if (_flowLoaded && !opts.force) return;
+    if (_flowLoading) return;
+    _flowLoading = true;
+    _flowActiveRepoId = repoId;
+    _flowEventsSeq = 0;
+    showOverlay("Loading system flow…", false);
+    // Start polling progress events in parallel with the main fetch so the
+    // overlay narrates what the agent is doing instead of just spinning.
+    _startFlowEventsPoll();
+    try {
+      const url = opts.force
+        ? `${API}/system_flow/${encodeURIComponent(repoId)}/regenerate`
+        : `${API}/system_flow/${encodeURIComponent(repoId)}`;
+      const res = await fetch(url, { method: opts.force ? "POST" : "GET" });
+      const data = await res.json();
+      if (!res.ok) {
+        const d = data.detail;
+        const msg = typeof d === "string" ? d : (d && d.message) ? d.message : "Failed to load system flow";
+        const raw = d && d.raw ? d.raw : null;
+        showOverlay(msg, true, raw);
+        return;
+      }
+      _flowData = data;
+      _flowOverviewData = data.hierarchical ? data : null;
+      _flowLevel = "overview";
+      _flowSubsystemId = null;
+      _flowLoaded = true;
+      await _render();
+      _updateFlowBreadcrumb();
+      hideOverlay();
+      _startFlowStatusPollIfNeeded();
+    } catch (err) {
+      showOverlay(String(err.message || err), true, err.raw || null);
+    } finally {
+      _flowLoading = false;
+    }
+  }
+
+  // ── Hierarchical drill-down ──────────────────────────────────────────────
+
+  function _updateFlowBreadcrumb() {
+    const back = document.getElementById("flow-back-btn");
+    const crumb = document.getElementById("flow-breadcrumb");
+    if (!back || !crumb) return;
+    if (_flowLevel === "subsystem" && _flowSubsystemId && _flowOverviewData) {
+      const s = (_flowOverviewData.components || []).find(c => c.id === _flowSubsystemId);
+      crumb.textContent = "› " + (s?.label || _flowSubsystemId);
+      crumb.hidden = false;
+      back.hidden = false;
+    } else {
+      crumb.textContent = "";
+      crumb.hidden = true;
+      back.hidden = true;
+    }
+  }
+
+  function _stopFlowStatusPoll() {
+    if (_flowStatusPollTimer) {
+      clearInterval(_flowStatusPollTimer);
+      _flowStatusPollTimer = null;
+    }
+  }
+
+  function _startFlowStatusPollIfNeeded() {
+    _stopFlowStatusPoll();
+    if (!_flowOverviewData || _flowLevel !== "overview") return;
+    const subs = (_flowOverviewData.components || []).filter(c => c.is_subsystem);
+    if (subs.length === 0) return;
+    const anyPending = subs.some(s => (s.subsystem_status || "pending") !== "done");
+    if (!anyPending) return;
+
+    _flowStatusPollTimer = setInterval(async () => {
+      if (!_flowActiveRepoId) { _stopFlowStatusPoll(); return; }
+      try {
+        // Reuse the System tab's subsystem-status endpoint — single source of
+        // truth for fan-out progress, since both tabs share the same cache.
+        const r = await fetch(`${API}/system/${encodeURIComponent(_flowActiveRepoId)}/subsystems/status`);
+        if (!r.ok) return;
+        const data = await r.json();
+        if (!data.hierarchical || !Array.isArray(data.subsystems)) {
+          _stopFlowStatusPoll();
+          return;
+        }
+        const byId = new Map(data.subsystems.map(s => [s.id, s]));
+        let stillPending = false;
+        (_flowOverviewData.components || []).forEach(c => {
+          if (!c.is_subsystem) return;
+          const upd = byId.get(c.id);
+          if (!upd) return;
+          const wasDone = c.subsystem_status === "done";
+          c.subsystem_status = upd.status;
+          if (upd.error) c.subsystem_error = upd.error;
+          if (upd.status !== "done") stillPending = true;
+          // Belt-and-braces pop-in: if the event poller missed the
+          // subsystem.done event (e.g. user backgrounded the tab), this
+          // status diff still triggers the highlight on the diagram.
+          if (!wasDone && upd.status === "done" && _flowLevel === "overview") {
+            _popInSubsystemNode(c.id);
+          }
+        });
+        if (!stillPending) _stopFlowStatusPoll();
+      } catch (_) { /* ignore */ }
+    }, 2500);
+  }
+
+  async function _drillIntoFlowSubsystem(subsystemId) {
+    if (!_flowActiveRepoId || !_flowOverviewData) return;
+    showOverlay("Loading subsystem flow…", false);
+    _stopFlowStatusPoll();
+
+    const url = `${API}/system_flow/${encodeURIComponent(_flowActiveRepoId)}/subsystem/${encodeURIComponent(subsystemId)}`;
+    const POLL_MS = 2000;
+    const MAX_WAIT_MS = 180000;
+    const started = Date.now();
+
+    try {
+      while (true) {
+        const res = await fetch(url);
+        if (res.status === 200) {
+          const data = await res.json();
+          _flowLevel = "subsystem";
+          _flowSubsystemId = subsystemId;
+          _flowData = {
+            ...(_flowOverviewData.architecture ? { architecture: _flowOverviewData.architecture } : {}),
+            components: data.components || [],
+            edges: data.edges || [],
+            mermaid: data.mermaid || "",
+          };
+          await _render();
+          _updateFlowBreadcrumb();
+          hideOverlay();
+          return;
+        }
+        if (res.status === 202) {
+          if (Date.now() - started > MAX_WAIT_MS) {
+            showOverlay("Subsystem flow is taking longer than expected. Try again in a moment.", true);
+            _startFlowStatusPollIfNeeded();
+            return;
+          }
+          await new Promise(r => setTimeout(r, POLL_MS));
+          continue;
+        }
+        const data = await res.json().catch(() => ({}));
+        const detail = data.detail || data;
+        const msg = typeof detail === "string"
+          ? detail
+          : (detail && detail.message) || (detail && detail.error) || "Failed to load subsystem flow";
+        showOverlay(msg, true, detail && detail.raw ? detail.raw : null);
+        _startFlowStatusPollIfNeeded();
+        return;
+      }
+    } catch (err) {
+      showOverlay(String(err.message || err), true);
+      _startFlowStatusPollIfNeeded();
+    }
+  }
+
+  async function backToFlowOverview() {
+    if (!_flowOverviewData) return;
+    _flowData = _flowOverviewData;
+    _flowLevel = "overview";
+    _flowSubsystemId = null;
+    await _render();
+    _updateFlowBreadcrumb();
+    _startFlowStatusPollIfNeeded();
+  }
+
+  function _renderArchBanner(arch) {
+    const banner = document.getElementById("flow-arch-banner");
+    const patEl  = document.getElementById("flow-arch-pattern");
+    const styEl  = document.getElementById("flow-arch-style");
+    const sumEl  = document.getElementById("flow-arch-summary");
+    if (!banner) return;
+    if (arch && (arch.pattern || arch.style || arch.summary)) {
+      patEl.textContent = arch.pattern || "System Flow";
+      styEl.textContent = arch.style || "";
+      sumEl.textContent = arch.summary || "";
+      banner.hidden = false;
+    } else {
+      banner.hidden = true;
+    }
+  }
+
+  function _setStatus(components) {
+    const el = document.getElementById("flow-status");
+    if (el) el.textContent = `${(components || []).length} components`;
+  }
+
+  // Per-kind classDef styles. Mermaid's classDef parser splits styles by
+  // comma, so values must NOT contain commas — that means 8-digit hex
+  // (#rrggbbaa, alpha 1a≈10%) instead of rgba().
+  const _KIND_STYLE = {
+    ui:       "fill:#7dcfff1a,stroke:#7dcfff,stroke-width:1.8px,color:#e8e9f3",
+    service:  "fill:#7aa2f71a,stroke:#7aa2f7,stroke-width:1.8px,color:#e8e9f3",
+    database: "fill:#9ece6a1a,stroke:#9ece6a,stroke-width:1.8px,color:#e8e9f3",
+    external: "fill:#bb9af71a,stroke:#bb9af7,stroke-width:1.8px,stroke-dasharray:4 3,color:#e8e9f3",
+    queue:    "fill:#e0af681a,stroke:#e0af68,stroke-width:1.8px,color:#e8e9f3",
+    worker:   "fill:#ff9e641a,stroke:#ff9e64,stroke-width:1.8px,color:#e8e9f3",
+    cache:    "fill:#f7768e1a,stroke:#f7768e,stroke-width:1.8px,color:#e8e9f3",
+  };
+
+  // Per-tier subgraph tints. Same hex rule as kinds. 0d≈5% alpha, 5c≈36%.
+  const _TIER_STYLE = {
+    "client":         "fill:#7dcfff0d,stroke:#7dcfff66,color:#cdd6f4",
+    "presentation":   "fill:#7aa2f70d,stroke:#7aa2f766,color:#cdd6f4",
+    "api-gateway":    "fill:#bb9af70d,stroke:#bb9af766,color:#cdd6f4",
+    "application":    "fill:#9ece6a0d,stroke:#9ece6a5c,color:#cdd6f4",
+    "domain":         "fill:#e0af680d,stroke:#e0af685c,color:#cdd6f4",
+    "integration":    "fill:#ff9e640d,stroke:#ff9e645c,color:#cdd6f4",
+    "data":           "fill:#9ece6a10,stroke:#9ece6a73,color:#cdd6f4",
+    "infrastructure": "fill:#f7768e0d,stroke:#f7768e5c,color:#cdd6f4",
+  };
+
+  // Inject classDefs / class assignments / linkStyles into the LLM-generated
+  // Mermaid source so kinds, tiers, and async edges render with the rich
+  // styling. Frontend-only: existing cached diagrams light up without
+  // regeneration.
+  function _decorateMermaid(src, data) {
+    const lines = [src.trimEnd()];
+
+    // Component kinds → classDefs and class assignments.
+    const usedKinds = new Set(
+      (data.components || []).map(c => c.kind).filter(k => k && _KIND_STYLE[k])
+    );
+    usedKinds.forEach(k => lines.push(`classDef kind-${k} ${_KIND_STYLE[k]};`));
+    (data.components || []).forEach(c => {
+      if (c.kind && _KIND_STYLE[c.kind]) {
+        lines.push(`class ${c.id} kind-${c.kind};`);
+      }
+    });
+
+    // Tier subgraph tints. Walk the source for `subgraph <id> [<label>]` and
+    // map the label (or id) to a tier-* classDef.
+    const subgraphRe = /^\s*subgraph\s+(\S+)(?:\s*\[(.*?)\])?/gm;
+    const usedTiers = new Set();
+    let m;
+    while ((m = subgraphRe.exec(src)) !== null) {
+      const id = m[1];
+      const raw = (m[2] || m[1]).toLowerCase();
+      const slug = raw.replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+      // Try slug, then first word — covers labels like "Data Layer" → "data".
+      const candidate = _TIER_STYLE[slug] ? slug : (_TIER_STYLE[slug.split("-")[0]] ? slug.split("-")[0] : null);
+      if (candidate) {
+        usedTiers.add(candidate);
+        lines.push(`class ${id} tier-${candidate};`);
+      }
+    }
+    usedTiers.forEach(t => lines.push(`classDef tier-${t} ${_TIER_STYLE[t]};`));
+
+    // Async vs sync edges. Mermaid renders edges in source order, so a
+    // positional walk over `edges[]` lines them up. `data.edges` can list
+    // more relationships than the LLM actually drew in the diagram (we've
+    // seen 6-entry edges[] with a 4-arrow source) — `linkStyle N` for an
+    // out-of-range N is a HARD ERROR in Mermaid 11, so cap by counting the
+    // real arrow operators in the cleaned source.
+    const cleaned = src
+      .replace(/"[^"\n]*"/g, '""')
+      .replace(/\[[^\]\n]*\]/g, "[]")
+      .replace(/\{[^}\n]*\}/g, "{}")
+      .replace(/\([^)\n]*\)/g, "()")
+      .replace(/\|[^|\n]*\|/g, "||");
+    const edgeCount = (cleaned.match(/-->|---|-\.+->|-\.+-|==>|===/g) || []).length;
+    (data.edges || []).forEach((e, i) => {
+      if (i >= edgeCount) return;
+      if (e.sync === "async") {
+        lines.push(`linkStyle ${i} stroke:#bb9af7,stroke-width:1.8px,stroke-dasharray:6 4;`);
+      } else {
+        lines.push(`linkStyle ${i} stroke:#7aa2f7,stroke-width:2px;`);
+      }
+    });
+
+    return lines.join("\n");
+  }
+
+  // Floating legend in the bottom-right. Only shows kinds that actually
+  // appear in this diagram so the swatch list isn't lying about colors that
+  // aren't on screen.
+  function _renderLegend(components) {
+    const wrap = document.getElementById("flow-legend");
+    const host = document.getElementById("flow-legend-kinds");
+    if (!wrap || !host) return;
+    const kinds = [...new Set((components || []).map(c => c.kind).filter(k => k && _KIND_STYLE[k]))];
+    if (!kinds.length) { wrap.hidden = true; return; }
+    wrap.hidden = false;
+    host.innerHTML = kinds.map(k =>
+      `<div class="flow-legend-row"><span class="legend-swatch swatch-${k}"></span><span class="legend-name">${k}</span></div>`
+    ).join("");
+  }
+
+  // Mermaid auto-prefixes node ids with `flowchart-{id}-{n}` in the rendered
+  // SVG. Pull the original id back so we can map an SVG node back to a
+  // sidecar component for click-to-zoom.
+  function _componentIdFromNode(node) {
+    const raw = node.id || "";
+    const m = /^flowchart-(.+?)-\d+$/.exec(raw);
+    return m ? m[1] : raw;
+  }
+
+  function _attachNodeHandlers(container) {
+    const components = _flowData?.components || [];
+    const byId = new Map(components.map(c => [c.id, c]));
+    container.querySelectorAll("g.node").forEach(node => {
+      const compId = _componentIdFromNode(node);
+      const comp = byId.get(compId);
+      if (!comp) return;
+      node.setAttribute("data-id", compId);
+      if (comp.is_subsystem) {
+        node.classList.add("is-subsystem");
+        // The CSS hover affordance handles cursor; no inline style needed.
+        node.addEventListener("click", (e) => {
+          e.stopPropagation();
+          _drillIntoFlowSubsystem(compId);
+        });
+      } else {
+        node.style.cursor = "pointer";
+        node.addEventListener("click", (e) => {
+          e.stopPropagation();
+          if (typeof openSystemZoomPanel === "function") {
+            openSystemZoomPanel(compId);
+          }
+        });
+      }
+    });
+  }
+
+  async function _render() {
+    const container = document.getElementById("flow-mermaid");
+    if (!container || !_flowData) return;
+
+    _renderArchBanner(_flowData.architecture || {});
+    _setStatus(_flowData.components);
+    _renderLegend(_flowData.components);
+
+    const src = String(_flowData.mermaid || "").trim();
+    if (!src) {
+      showOverlay(
+        "No Mermaid block in the response. Click Regenerate to run the agent loop.",
+        true,
+      );
+      return;
+    }
+
+    if (typeof mermaid === "undefined") {
+      showOverlay("Mermaid library failed to load (CDN blocked?).", true);
+      return;
+    }
+
+    const decorated = _decorateMermaid(src, _flowData);
+    const token = ++_renderToken;
+    container.innerHTML = "";
+    const renderId = `flowmm-${Date.now()}-${token}`;
+    try {
+      const result = await mermaid.render(renderId, decorated);
+      if (token !== _renderToken) return;  // a newer render superseded us
+      container.innerHTML = result.svg;
+      if (typeof result.bindFunctions === "function") {
+        result.bindFunctions(container);
+      }
+      _attachNodeHandlers(container);
+    } catch (err) {
+      showOverlay(
+        "Mermaid render failed: " + (err?.message || err),
+        true,
+        decorated,
+      );
+    }
+  }
+
+  function getComponent(nodeId) {
+    if (!_flowData) return null;
+    return (_flowData.components || []).find(c => c.id === nodeId) || null;
+  }
+
+  function clearStep() {
+    document.querySelectorAll("#flow-mermaid g.node.active").forEach(n => n.classList.remove("active"));
+  }
+
+  function setActiveStep(step) {
+    if (!step) return;
+    clearStep();
+    const highlight = new Set(step.highlight || []);
+    document.querySelectorAll("#flow-mermaid g.node").forEach(node => {
+      const compId = _componentIdFromNode(node);
+      if (highlight.has(compId)) node.classList.add("active");
+    });
+  }
+
+  function zoomToNode(nodeId) {
+    if (!nodeId) return;
+    const target = Array.from(document.querySelectorAll("#flow-mermaid g.node"))
+      .find(n => _componentIdFromNode(n) === nodeId);
+    if (!target) return;
+    target.scrollIntoView({ behavior: "smooth", block: "center", inline: "center" });
+    target.classList.add("active");
+    setTimeout(() => target.classList.remove("active"), 2400);
+  }
+
+  function resetZoom() {
+    const container = document.getElementById("flow-mermaid");
+    if (container) container.scrollTo({ top: 0, left: 0, behavior: "smooth" });
+  }
+
+  window.__systemFlow = {
+    load,
+    setActiveStep,
+    clearStep,
+    zoomToNode,
+    resetZoom,
+    getComponent,
+    isLoaded: () => _flowLoaded,
+    reload: (repoId) => {
+      _flowLoaded = false;
+      _flowData = null;
+      _flowOverviewData = null;
+      _flowLevel = "overview";
+      _flowSubsystemId = null;
+      _stopFlowStatusPoll();
+      load(repoId, { force: true });
+    },
+    backToOverview: backToFlowOverview,
+  };
+
+  document.getElementById("flow-regen-btn")?.addEventListener("click", () => {
+    if (REPO_ID) window.__systemFlow.reload(REPO_ID);
+  });
+
+  document.getElementById("flow-back-btn")?.addEventListener("click", () => {
+    backToFlowOverview();
+  });
+
+  document.querySelector("#flow-legend .flow-legend-toggle")?.addEventListener("click", () => {
+    document.getElementById("flow-legend")?.classList.toggle("collapsed");
   });
 })();
 
@@ -3142,6 +5134,245 @@ document.addEventListener("mouseup", () => {
   dragging = false; divider.classList.remove("dragging");
   document.body.style.cursor = ""; document.body.style.userSelect = "";
 });
+
+// ── Onboarding docs as canvas tabs ───────────────────────────────────────────
+
+(function () {
+  const ARTIFACT_ORDER = [
+    "onboarding_tour.md",
+    "system_context.md",
+    "architecture.md",
+    "component_guide.md",
+    "data_flows.md",
+    "diagrams/context.mmd",
+    "diagrams/architecture.mmd",
+    "diagrams/key_flows.mmd",
+    "component_map.json",
+  ];
+  const ARTIFACT_LABEL = {
+    "onboarding_tour.md": "Start Here",
+    "system_context.md": "Context",
+    "architecture.md": "Architecture (Doc)",
+    "component_guide.md": "Components",
+    "data_flows.md": "Data Flows",
+    "diagrams/context.mmd": "Diagram: Context",
+    "diagrams/architecture.mmd": "Diagram: Architecture",
+    "diagrams/key_flows.mmd": "Diagram: Sequence",
+    "component_map.json": "component_map.json",
+  };
+
+  const trigger = document.getElementById("onboarding-trigger-btn");
+  let _loading = false;
+  let _loaded = false;
+  // Track the last content rendered per key so background polls can detect a
+  // change and re-render only the layers that actually changed.
+  const _renderedContent = new Map();
+  let _phase = null;       // "skeleton" | "rich"
+  let _pollTimer = null;
+  let _pollAttempt = 0;
+  // Backoff schedule (ms). RAG pass typically finishes in 60-180s; we keep
+  // polling for ~12 minutes total in case of cold-start LLM latency.
+  const _POLL_DELAYS = [15000, 20000, 30000, 45000, 60000, 90000, 120000, 180000, 240000];
+
+  function tabIdFor(key) {
+    return "onboard-" + key.replace(/[^a-zA-Z0-9]/g, "_");
+  }
+
+  function renderMarkdown(text) {
+    if (typeof marked !== "undefined") {
+      try {
+        marked.setOptions({ gfm: true, breaks: false, headerIds: false, mangle: false });
+        return marked.parse(text || "");
+      } catch (e) { /* fall through */ }
+    }
+    return formatAnswer(text || "", []);
+  }
+
+  async function renderMermaidInto(target, src) {
+    if (typeof mermaid === "undefined") {
+      target.innerHTML = `<div class="doc-error">Mermaid library not loaded.</div>
+        <pre><code>${esc(src)}</code></pre>`;
+      return;
+    }
+    try {
+      const renderId = `onboard-mm-${Date.now()}-${Math.random().toString(36).slice(2,7)}`;
+      const result = await mermaid.render(renderId, src);
+      const wrap = document.createElement("div");
+      wrap.className = "doc-mermaid";
+      wrap.innerHTML = result.svg;
+      target.appendChild(wrap);
+    } catch (err) {
+      const errEl = document.createElement("div");
+      errEl.className = "doc-error";
+      errEl.textContent = "Mermaid render failed: " + (err?.message || err);
+      target.appendChild(errEl);
+      const pre = document.createElement("pre");
+      pre.innerHTML = `<code>${esc(src)}</code>`;
+      target.appendChild(pre);
+    }
+  }
+
+  function buildPage(key, content) {
+    const page = document.createElement("div");
+    page.className = "doc-page";
+    const eyebrow = document.createElement("div");
+    eyebrow.className = "doc-eyebrow";
+    eyebrow.textContent = "Onboarding · " + key;
+    page.appendChild(eyebrow);
+
+    if (key.endsWith(".md")) {
+      const body = document.createElement("div");
+      body.innerHTML = renderMarkdown(content);
+      page.appendChild(body);
+    } else if (key.endsWith(".mmd")) {
+      const title = document.createElement("h1");
+      title.textContent = ARTIFACT_LABEL[key] || key;
+      page.appendChild(title);
+      renderMermaidInto(page, content || "");
+    } else if (key.endsWith(".json")) {
+      const title = document.createElement("h1");
+      title.textContent = ARTIFACT_LABEL[key] || key;
+      page.appendChild(title);
+      let pretty = content || "";
+      try { pretty = JSON.stringify(JSON.parse(content), null, 2); } catch (e) {}
+      const pre = document.createElement("pre");
+      const code = document.createElement("code");
+      code.textContent = pretty;
+      pre.appendChild(code);
+      page.appendChild(pre);
+    } else {
+      const pre = document.createElement("pre");
+      pre.textContent = content || "";
+      page.appendChild(pre);
+    }
+    return page;
+  }
+
+  function ensureLayer(key, content) {
+    const id = tabIdFor(key);
+    let layer = document.getElementById(`layer-${id}`);
+    if (!layer) {
+      layer = document.createElement("div");
+      layer.className = "canvas-layer layer-onboard";
+      layer.id = `layer-${id}`;
+      document.getElementById("right-pane").appendChild(layer);
+    }
+    layer.innerHTML = "";
+    layer.appendChild(buildPage(key, content));
+    return id;
+  }
+
+  function applyData(data) {
+    const contents = (data && data.contents) ? data.contents : {};
+    let firstId = null;
+    for (const key of ARTIFACT_ORDER) {
+      if (!(key in contents)) continue;
+      const id = ensureLayer(key, contents[key]);
+      _renderedContent.set(key, contents[key]);
+      ensureTab(id, ARTIFACT_LABEL[key] || key, "📄");
+      if (!firstId) firstId = id;
+    }
+    if (firstId) activateTab(firstId);
+    _phase = (data && data.phase) || _phase;
+  }
+
+  // Silent in-place update: re-render any layer whose content changed without
+  // touching the active tab, scroll position, or anything else the user can
+  // see beyond the body of the doc itself.
+  function applyUpdates(data) {
+    const contents = (data && data.contents) ? data.contents : {};
+    for (const key of ARTIFACT_ORDER) {
+      if (!(key in contents)) continue;
+      const newContent = contents[key];
+      if (_renderedContent.get(key) === newContent) continue;
+      const id = tabIdFor(key);
+      const layer = document.getElementById(`layer-${id}`);
+      if (layer) {
+        layer.innerHTML = "";
+        layer.appendChild(buildPage(key, newContent));
+      } else {
+        // Tab/layer didn't exist before (e.g. the cheap pass produced fewer
+        // artifacts than the rich pass). Add it now.
+        ensureLayer(key, newContent);
+        ensureTab(id, ARTIFACT_LABEL[key] || key, "📄");
+      }
+      _renderedContent.set(key, newContent);
+    }
+    _phase = (data && data.phase) || _phase;
+  }
+
+  function stopPolling() {
+    if (_pollTimer) { clearTimeout(_pollTimer); _pollTimer = null; }
+  }
+
+  function schedulePoll() {
+    stopPolling();
+    if (_phase === "rich") return;
+    if (_pollAttempt >= _POLL_DELAYS.length) return;  // give up silently
+    const delay = _POLL_DELAYS[_pollAttempt++];
+    _pollTimer = setTimeout(async () => {
+      _pollTimer = null;
+      try {
+        const data = await tryGet(REPO_ID);
+        if (data) applyUpdates(data);
+      } catch (e) { /* ignore — try again next tick */ }
+      if (_phase !== "rich") schedulePoll();
+    }, delay);
+  }
+
+  async function tryGet(repoId) {
+    const res = await fetch(`${API}/onboarding/${encodeURIComponent(repoId)}`);
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`GET ${res.status}`);
+    return await res.json();
+  }
+
+  async function runPipeline(repoId) {
+    const res = await fetch(`${API}/onboarding/${encodeURIComponent(repoId)}`, { method: "POST" });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const d = data && data.detail;
+      const msg = typeof d === "string" ? d : (d && d.message) ? d.message : "Failed to generate onboarding docs";
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  async function open() {
+    if (!REPO_ID || _loading) return;
+    if (_loaded) {
+      const firstKey = ARTIFACT_ORDER.find(k => document.getElementById(`layer-${tabIdFor(k)}`));
+      if (firstKey) activateTab(tabIdFor(firstKey));
+      return;
+    }
+    _loading = true;
+    const origLabel = trigger.textContent;
+    trigger.disabled = true;
+    trigger.textContent = "Loading onboarding…";
+    try {
+      let data = await tryGet(REPO_ID);
+      if (!data) {
+        trigger.textContent = "Generating (30–90s)…";
+        data = await runPipeline(REPO_ID);
+      }
+      applyData(data);
+      _loaded = true;
+      trigger.textContent = "Onboarding Docs";
+      // If the cheap version is what we got, keep polling silently in the
+      // background until the RAG pass writes the marker — the user never
+      // has to refresh to see the rich version.
+      if (_phase !== "rich") schedulePoll();
+    } catch (err) {
+      alert("Failed to load onboarding docs: " + (err.message || err));
+      trigger.textContent = origLabel;
+    } finally {
+      trigger.disabled = false;
+      _loading = false;
+    }
+  }
+
+  trigger?.addEventListener("click", open);
+})();
 
 // Init
 activateTab("arch");

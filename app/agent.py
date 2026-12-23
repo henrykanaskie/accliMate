@@ -39,6 +39,35 @@ from llm import (
 
 router = APIRouter()
 
+
+def _repo_identity_blurb(repo_id: str) -> str:
+    """Tell the model which remote repo was indexed — avoids confusing the host app with the codebase."""
+    reg = os.path.join("deps", "projects.json")
+    try:
+        with open(reg, "r", encoding="utf-8") as f:
+            entries = json.load(f)
+    except Exception:
+        return ""
+    if not isinstance(entries, list):
+        return ""
+    for e in entries:
+        if not isinstance(e, dict) or e.get("repo_id") != repo_id:
+            continue
+        url = str(e.get("repo_url") or "").strip()
+        if url:
+            return (
+                "INDEXED REPOSITORY (identity hint — verify names and purpose only from tool outputs; "
+                "do not substitute any other product or host-app name):\n"
+                f"- Remote URL the user indexed: {url}\n"
+            )
+        return (
+            "INDEXED REPOSITORY: no source URL is stored for this index — determine the project name and "
+            "purpose ONLY from README, package manifests, and source files in tool outputs; do not use the "
+            "host workspace or chat product name as the repo name.\n"
+        )
+    return ""
+
+
 _NUDGE_USE_TOOLS_MESSAGE = (
     "You answered about THIS repo without calling tools first. "
     "You MUST explore before answering. Start with a <tool_calls> batch: "
@@ -513,7 +542,7 @@ Single tool — reply with ONLY this (no preamble):
 Multiple independent tools at once (faster — the server runs them in parallel when possible). Use ONE block, valid JSON array:
 <tool_calls>[
   {{"name": "read_file", "args": {{"path": "README.md"}}}},
-  {{"name": "read_file", "args": {{"path": "app/main.py"}}}}
+  {{"name": "read_file", "args": {{"path": "package.json"}}}}
 ]</tool_calls>
 Each element must have "name" (string) and "args" (object). Prefer this whenever you would issue several reads/searches in the same step.
 
@@ -528,6 +557,7 @@ THIS INDEXED CODEBASE — tools are mandatory before <answer>:
 - Before any <answer> about repo structure, symbols, APIs, configs, etc., run at least one batch of actual tools (<tool_calls> encouraged): directory_tree, list_files, read_file, grep, semantic_search as needed — then cite from tool <observation> outputs.
 - Do NOT invent paths, filenames, folders, URLs, configs, APIs, imports, env vars, or line numbers. If unsure, emit another tool_call / tool_calls batch instead of guessing.
 - EVERY [some/path.ext:line] citation in your final answer must match a path that existed in tool outputs for this conversation (or be dropped). Never cite files you never read or listed.
+- The chat workspace may be branded or hosted inside another product; ignore that. Name and describe ONLY what appears in tool observations for THIS indexed repo (README, package manifests, source).
 
 Rules:
 - Focus ONLY on the current question. Prior conversation is only for pronoun resolution.
@@ -537,7 +567,7 @@ Rules:
 
 Depth & evidence (critical):
 - NEVER describe what a file or module does based on its name alone. You MUST read_file it first.
-- Seeing an import like "from app.llm import …" tells you the file exists, NOT what it does. Read it.
+- Seeing an import like "from some.package.module import …" tells you the file exists, NOT what it does. Read it.
 - For broad/overview questions ("what does this do", "where do I start", "how does this work", "walk me through"):
   1. First batch: directory_tree + read_file for README.md (or similar) + read_file for the main entry point (e.g. main.py, app.py, index.ts).
   2. After reading the entry point, identify the key modules it imports or delegates to. Issue a SECOND <tool_calls> batch to read_file those modules.
@@ -913,7 +943,9 @@ _META_PATTERNS = re.compile(
 _OVERVIEW_PATTERNS = re.compile(
     r"("
     r"what does (this|the|it) (do|project|app|repo|codebase)|"
-    r"what is this|what('s| is) (this|the) (project|app|codebase|repo)|"
+    r"what repo is this|"
+    r"what is this repo|"
+    r"what is this|what('s| is) (this|the) (project|app|codebase|repo|repository)|"
     r"how does (this|the|it) (all )?(work|fit together)|"
     r"walk me through|give me (a |an )?(overview|summary|tour|rundown)|"
     r"where (do|should) (i|we) (start|begin)|"
@@ -1121,6 +1153,9 @@ def _agent_loop(
     tools = _build_tools(repo_id)
 
     system = _AGENT_SYSTEM_PROMPT.format(tools=_tools_schema_text(tools))
+    _id = _repo_identity_blurb(repo_id)
+    if _id:
+        system = _id + "\n" + system
 
     history_block = _format_agent_history(history)
 
@@ -1251,8 +1286,8 @@ def _agent_loop(
                     "content": (
                         "STOP — you've only read boilerplate files so far. "
                         "Your answer just describes the tech stack, not what the project actually does. "
-                        "Use <tool_calls> to read the core business-logic modules "
-                        "(e.g. the files imported by main.py like query.py, ingest.py, llm.py, etc.). "
+                        "Use <tool_calls> to read the core business-logic modules that the entry point "
+                        "imports or delegates to (follow its import graph — do not assume specific filenames). "
                         "Then write a substantive <answer> explaining the project's PURPOSE and WORKFLOW."
                     ),
                 })

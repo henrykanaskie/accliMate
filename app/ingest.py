@@ -27,7 +27,9 @@ from deps_builder import build_dependency_graph
 from progress import (
     INDEXING_PROGRESS,
     PROGRESS_LOCK,
+    clear_cancelled,
     get_progress,
+    is_cancelled,
     set_progress,
 )
 from projects import upsert_project
@@ -310,7 +312,11 @@ def _chunk_one_file(file_info: dict) -> list[dict]:
         return []
 
 
-def chunk_files(files: list[dict], max_workers: int | None = None) -> list[dict]:
+def chunk_files(
+    files: list[dict],
+    max_workers: int | None = None,
+    progress_repo_id: str | None = None,
+) -> list[dict]:
     """Chunk all collected files for embedding and storage.
 
     Runs `_chunk_one_file` concurrently across a small thread pool. Tree-sitter
@@ -328,9 +334,22 @@ def chunk_files(files: list[dict], max_workers: int | None = None) -> list[dict]
         return []
     workers = max_workers or min(8, (os.cpu_count() or 4))
     chunks: list[dict] = []
+    total = len(files)
+    processed = 0
     with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="chunk") as ex:
         for file_chunks in ex.map(_chunk_one_file, files):
             chunks.extend(file_chunks)
+            processed += 1
+            if progress_repo_id:
+                # Keep this metric anchored to source files, never chunks.
+                pct = 30 + int(10 * processed / max(1, total))
+                set_progress(
+                    progress_repo_id,
+                    stage="chunking",
+                    percent=min(40, pct),
+                    files_processed=processed,
+                    total_files=total,
+                )
     return chunks
 
 
@@ -407,6 +426,13 @@ def embed_and_store(chunks: list[dict], repo_id: str, _progress_repo: str | None
     embed_model, provider = _get_embed_model()
     collection = get_or_create_collection(repo_id)
     total_stored = 0
+    file_chunk_totals: dict[str, int] = {}
+    for c in chunks:
+        fp = c["file_path"]
+        file_chunk_totals[fp] = file_chunk_totals.get(fp, 0) + 1
+    file_chunk_done: dict[str, int] = {}
+    files_completed = 0
+    total_files = len(file_chunk_totals)
 
     for i in range(0, len(chunks), _EMBED_BATCH_SIZE):
         batch = chunks[i:i + _EMBED_BATCH_SIZE]
@@ -447,15 +473,21 @@ def embed_and_store(chunks: list[dict], repo_id: str, _progress_repo: str | None
             metadatas=metadatas,
         )
         total_stored += len(batch)
+        for c in batch:
+            fp = c["file_path"]
+            file_chunk_done[fp] = file_chunk_done.get(fp, 0) + 1
+            if file_chunk_done[fp] == file_chunk_totals[fp]:
+                files_completed += 1
 
         if _progress_repo:
             pct = 40 + int(55 * (i + len(batch)) / max(1, len(chunks)))
             set_progress(
                 _progress_repo,
+                stage="embedding",
                 percent=min(95, pct),
+                files_processed=files_completed,
+                total_files=total_files,
                 current_file=batch[0]["file_path"],
-                files_processed=total_stored,
-                total_files=len(chunks),
             )
 
     return total_stored
@@ -464,9 +496,15 @@ def embed_and_store(chunks: list[dict], repo_id: str, _progress_repo: str | None
 def _run_pipeline(repo_id: str, repo_url: str) -> None:
     clone_path: str | None = None
     try:
+        def _raise_if_cancelled() -> None:
+            if is_cancelled(repo_id):
+                raise HTTPException(status_code=499, detail="Indexing cancelled")
+
+        _raise_if_cancelled()
         set_progress(repo_id, stage="cloning", percent=5, message="Cloning repository...", error=None)
         clone_path = clone_repo(repo_url, repo_id)
 
+        _raise_if_cancelled()
         set_progress(repo_id, stage="collecting", percent=18, message="Scanning files...")
         files = collect_files(clone_path)
         set_progress(repo_id, total_files=len(files), percent=25)
@@ -478,8 +516,17 @@ def _run_pipeline(repo_id: str, repo_url: str) -> None:
         # user-visible label flapping.
         with ThreadPoolExecutor(max_workers=2, thread_name_prefix="branch") as branches:
             def _chunk_embed_branch() -> int:
-                set_progress(repo_id, stage="chunking", percent=30, message="Chunking source...")
-                chunks = chunk_files(files)
+                _raise_if_cancelled()
+                set_progress(
+                    repo_id,
+                    stage="chunking",
+                    percent=30,
+                    message="Chunking source...",
+                    files_processed=0,
+                    total_files=len(files),
+                )
+                chunks = chunk_files(files, progress_repo_id=repo_id)
+                _raise_if_cancelled()
                 set_progress(repo_id, stage="embedding", percent=40, message="Embedding chunks...")
                 return embed_and_store(chunks, repo_id, _progress_repo=repo_id)
 
@@ -507,14 +554,55 @@ def _run_pipeline(repo_id: str, repo_url: str) -> None:
             if deps_err is not None:
                 raise deps_err
 
-        set_progress(repo_id, stage="finalizing", percent=96, message="Finalizing...")
+        _raise_if_cancelled()
+        set_progress(
+            repo_id,
+            stage="finalizing",
+            percent=96,
+            message="Finalizing...",
+            files_processed=len(files),
+            total_files=len(files),
+        )
         os.makedirs("deps", exist_ok=True)
         with open(f"deps/{repo_id}_files.json", "w", encoding="utf-8") as fh:
             json.dump([f["rel_path"] for f in files], fh)
 
+        _raise_if_cancelled()
+
+        # Onboarding phase 1: cheap, verified pass. Builds the component map
+        # and writes deterministic skeleton docs so the user has something
+        # grounded the moment indexing finishes. Failures here are logged
+        # but never block the indexing-done state — onboarding is bonus.
+        set_progress(
+            repo_id,
+            stage="onboarding",
+            percent=98,
+            message="Building onboarding docs...",
+            files_processed=len(files),
+            total_files=len(files),
+        )
+        from onboarding import run_cheap_sync, schedule_rag_background
+        run_cheap_sync(repo_id)
+
         upsert_project(repo_id, repo_url, chunk_count)
-        set_progress(repo_id, stage="done", percent=100, message=f"{chunk_count} chunks")
+        set_progress(
+            repo_id,
+            stage="done",
+            percent=100,
+            message=f"{chunk_count} chunks",
+            files_processed=len(files),
+            total_files=len(files),
+        )
+
+        # Onboarding phase 2: silent RAG enrichment. Runs in a daemon thread
+        # so this function returns immediately. Each artifact is written
+        # atomically over the cheap version, so a user reading mid-pass
+        # always sees a consistent file.
+        schedule_rag_background(repo_id)
     except HTTPException as e:
+        if str(e.detail) == "Indexing cancelled":
+            set_progress(repo_id, stage="cancelled", percent=0, message="Cancelled", error=None)
+            return
         try:
             get_client().delete_collection(repo_id)
         except Exception:
@@ -535,6 +623,7 @@ def _run_pipeline(repo_id: str, repo_url: str) -> None:
 async def index_repo(request: IndexRequest, background_tasks: BackgroundTasks):
     validate_url(request.repo_url)
     repo_id = get_repo_id(request.repo_url)
+    clear_cancelled(repo_id)
 
     files_json_path = f"deps/{repo_id}_files.json"
 
@@ -561,7 +650,7 @@ async def index_repo(request: IndexRequest, background_tasks: BackgroundTasks):
     # Concurrency guard: if a run is already in flight for this repo, just say so.
     with PROGRESS_LOCK:
         cur = INDEXING_PROGRESS.get(repo_id)
-        if cur and cur.stage not in ("done", "error"):
+        if cur and cur.stage not in ("done", "error", "cancelled"):
             return {"repo_id": repo_id, "status": "indexing"}
 
     set_progress(repo_id, stage="queued", percent=0, error=None, message="Queued",
@@ -572,6 +661,16 @@ async def index_repo(request: IndexRequest, background_tasks: BackgroundTasks):
 
 @router.get("/index/progress/{repo_id}")
 def get_index_progress(repo_id: str):
+    if is_cancelled(repo_id):
+        return {
+            "stage": "cancelled",
+            "percent": 0,
+            "message": "cancelled",
+            "current_file": None,
+            "files_processed": 0,
+            "total_files": 0,
+            "error": None,
+        }
     p = get_progress(repo_id)
     if p:
         return p.model_dump()

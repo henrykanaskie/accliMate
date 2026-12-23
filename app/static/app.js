@@ -3,6 +3,15 @@ const API = "http://localhost:8000";
 // Track active polling intervals keyed by repo_id
 const _activePollers = {};
 
+function formatFileProgress(d) {
+  const stage = String(d?.stage || "").toLowerCase();
+  if (!["collecting", "chunking", "embedding", "finalizing", "done"].includes(stage)) return "";
+  const processed = Number.isFinite(Number(d?.files_processed)) ? Number(d.files_processed) : 0;
+  const total = Number.isFinite(Number(d?.total_files)) ? Number(d.total_files) : 0;
+  if (total > 0) return `${Math.min(processed, total)}/${total} files`;
+  return "";
+}
+
 // ─── Indexing entry point ───────────────────────────────────────────────────
 
 async function startIndexing(force = false) {
@@ -93,8 +102,7 @@ function addIndexingCard(repoId, repoUrl) {
   li.querySelector(".card-dismiss").addEventListener("click", (e) => {
     e.stopPropagation();
     stopPolling(repoId);
-    li.remove();
-    checkEmpty();
+    deleteProject(repoId, li);
   });
 
   ul.prepend(li);
@@ -109,7 +117,15 @@ function pollCardProgress(repoId, cardEl) {
   const interval = setInterval(async () => {
     try {
       const res = await fetch(`${API}/index/progress/${repoId}`);
-      if (!res.ok) return;
+      if (!res.ok) {
+        // Repo was removed or no longer trackable: stop polling and drop card.
+        if (res.status === 404) {
+          stopPolling(repoId);
+          cardEl.remove();
+          checkEmpty();
+        }
+        return;
+      }
       const d = await res.json();
 
       const fill = cardEl.querySelector(".card-fill");
@@ -118,11 +134,22 @@ function pollCardProgress(repoId, cardEl) {
 
       if (fill) fill.style.width = (d.percent || 0) + "%";
       if (stage) stage.textContent = d.stage || "";
-      if (detail) detail.textContent = d.current_file || d.message || "";
+      if (detail) {
+        const numericProgress = formatFileProgress(d);
+        if (numericProgress && d.current_file) {
+          detail.textContent = `${numericProgress} - ${d.current_file}`;
+        } else {
+          detail.textContent = numericProgress || d.current_file || d.message || "";
+        }
+      }
 
       if (d.stage === "done") {
         stopPolling(repoId);
         transitionToReady(cardEl);
+      } else if (d.stage === "cancelled") {
+        stopPolling(repoId);
+        cardEl.remove();
+        checkEmpty();
       } else if (d.stage === "error") {
         stopPolling(repoId);
         transitionToError(cardEl, d.error || "Indexing failed");
@@ -174,8 +201,7 @@ function transitionToError(cardEl, errorMsg) {
 
   cardEl.querySelector(".card-dismiss").addEventListener("click", (e) => {
     e.stopPropagation();
-    cardEl.remove();
-    checkEmpty();
+    deleteProject(repoId, cardEl);
   });
 }
 
@@ -199,13 +225,7 @@ function buildReadyCard(repoId, repoUrl, relTimeStr = "") {
   li.querySelector(".del-btn").addEventListener("click", async (e) => {
     e.preventDefault();
     e.stopPropagation();
-    try {
-      const res = await fetch(`${API}/projects/${encodeURIComponent(repoId)}`, { method: "DELETE" });
-      if (res.ok) {
-        li.remove();
-        checkEmpty();
-      }
-    } catch (err) { console.error("Error deleting project:", err); }
+    deleteProject(repoId, li);
   });
 
   return li;
@@ -250,8 +270,7 @@ async function loadRecentProjects() {
         li.querySelector(".card-dismiss").addEventListener("click", (e) => {
           e.stopPropagation();
           stopPolling(p.repo_id);
-          li.remove();
-          checkEmpty();
+          deleteProject(p.repo_id, li);
         });
 
         ul.appendChild(li);
@@ -291,6 +310,18 @@ function showError(msg) {
   const el = document.getElementById("index-error");
   el.textContent = msg;
   el.hidden = false;
+}
+
+async function deleteProject(repoId, cardEl = null) {
+  try {
+    const res = await fetch(`${API}/projects/${encodeURIComponent(repoId)}`, { method: "DELETE" });
+    if (res.ok) {
+      if (cardEl) cardEl.remove();
+      checkEmpty();
+    }
+  } catch (err) {
+    console.error("Error deleting project:", err);
+  }
 }
 
 function checkEmpty() {

@@ -13,30 +13,38 @@ ROLE_CONFIG: dict[str, dict] = {
         "model": "nvidia/llama-3.3-nemotron-super-49b-v1.5",
         "temperature": 0.1,
         "max_tokens": 2048,
+        "timeout": 120.0,
         "api_key_env": "NVIDIA_API_KEY",
     },
+    # Large structured JSON; Mistral-Nemotron on NIM often truncates or returns
+    # non-JSON — use Super for a reliable system diagram, keep lighter model for
+    # narrative / zoom / trace.
     "system_diagram": {
-        "model": "mistralai/mistral-nemotron",
+        "model": "nvidia/llama-3.3-nemotron-super-49b-v1.5",
         "temperature": 0.1,
-        "max_tokens": 2048,
-        "api_key_env": "NANO_API_KEY",
+        "max_tokens": 8192,
+        "timeout": 300.0,
+        "api_key_env": "NVIDIA_API_KEY",
     },
     "narrative": {
         "model": "mistralai/mistral-nemotron",
         "temperature": 0.2,
         "max_tokens": 4096,
+        "timeout": 180.0,
         "api_key_env": "NANO_API_KEY",
     },
     "zoom": {
-        "model": "mistralai/mistral-nemotron",
+        "model": "nvidia/llama-3.3-nemotron-super-49b-v1.5",
         "temperature": 0.1,
-        "max_tokens": 1536,
-        "api_key_env": "NANO_API_KEY",
+        "max_tokens": 2048,
+        "timeout": 180.0,
+        "api_key_env": "NVIDIA_API_KEY",
     },
     "trace": {
         "model": "mistralai/mistral-nemotron",
         "temperature": 0.15,
         "max_tokens": 3072,
+        "timeout": 180.0,
         "api_key_env": "NANO_API_KEY",
     },
 }
@@ -48,13 +56,22 @@ class Turn(BaseModel):
     content: str
 
 
-def _init_nvidia_llm(model: str, max_tokens: int, temperature: float, api_key: str):
-    llm = NVIDIA(
+def _init_nvidia_llm(
+    model: str,
+    max_tokens: int,
+    temperature: float,
+    api_key: str,
+    timeout: float | None = None,
+):
+    kwargs = dict(
         model=model,
         api_key=api_key,
         temperature=temperature,
         max_tokens=max_tokens,
     )
+    if timeout is not None:
+        kwargs["timeout"] = timeout
+    llm = NVIDIA(**kwargs)
     if llm.is_chat_model is None:
         llm.is_chat_model = True
     if llm.is_function_calling_model is None:
@@ -87,6 +104,7 @@ def get_llm(role: str = "qa"):
         max_tokens=int(cfg["max_tokens"]),
         temperature=float(cfg["temperature"]),
         api_key=api_key,
+        timeout=float(cfg["timeout"]) if cfg.get("timeout") is not None else 180.0,
     )
 
 
@@ -102,6 +120,7 @@ def get_agent_llm():
         max_tokens=768,
         temperature=0.05,
         api_key=api_key,
+        timeout=float(cfg["timeout"]) if cfg.get("timeout") is not None else 120.0,
     )
 
 
@@ -122,6 +141,7 @@ def get_smalltalk_llm():
         max_tokens=200,
         temperature=0.4,
         api_key=api_key,
+        timeout=60.0,
     )
 
 
